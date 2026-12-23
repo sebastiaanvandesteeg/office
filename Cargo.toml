@@ -1,0 +1,45 @@
+[package]
+name = "office"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+axum = "0.8.9"
+# Reads the text of web pages. See src/web.rs.
+encoding_rs = "0.8"
+html2text = { version = "0.17.4", features = ["css"] }
+chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
+futures-util = "0.3.34"
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "native-tls", "stream"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "process", "sync", "io-util", "time", "net", "fs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = [
+    "Data_Xml_Dom",
+    "Foundation",
+    "Foundation_Collections",
+    "UI_Notifications",
+    # The dialog that chooses a folder. See src/files.rs.
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+    # The place for access tokens. See src/accounts.rs.
+    "Win32_Security_Credentials",
+] }
+# For reqwest. Newer versions do not use the crates below, so the GNU toolchain can't link them.
+schannel = "=0.1.29"
+
+# Lets the GNU toolchain build without an assembler. See vendor/windows-link-0.2/src/lib.rs.
+[patch.crates-io]
+windows-link-0-2 = { package = "windows-link", path = "vendor/windows-link-0.2" }
+windows-link-0-101 = { package = "windows-link", path = "vendor/windows-link-0.101" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true

@@ -1,0 +1,180 @@
+/* The style of the pages that agents make. It comes after the colors of style.css. See page.js. */
+
+:root { --dot: 4px; --chart-1: #c9771f; --chart-2: #3d82c4; --chart-3: #3f9c51; }
+:root[data-theme="light"] { --chart-1: #c9661f; --chart-2: #2f6aa6; --chart-3: #237a33; }
+
+* { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: color-mix(in oklab, var(--quiet) 45%, transparent) transparent; }
+html, body { margin: 0; }
+body { background: var(--main); color: var(--ink); font: 15.5px/1.6 var(--font); overflow-wrap: anywhere; }
+[hidden], title { display: none !important; }
+:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+canvas { display: block; image-rendering: pixelated; }
+
+/* The page is one column. The picture at the top uses the full width. */
+main { display: flow-root; padding-bottom: 30px; }
+main > * { max-width: 860px; margin-inline: auto; width: calc(100% - 52px); }
+main > header { max-width: none; width: auto; margin-bottom: 26px; }
+main > header > :not(.scene) { max-width: 860px; width: calc(100% - 52px); margin-inline: auto; }
+.scene { height: 132px; overflow: hidden; margin-bottom: 24px; border-bottom: var(--dot) solid var(--block-4); }
+
+h1, h2, h3, h4 { color: var(--strong); font-family: var(--sign); text-wrap: balance; }
+h1 { margin: 0 auto 8px; font-size: clamp(27px, 5vw, 38px); font-weight: 700; line-height: 1.08; letter-spacing: -.03em; }
+main > header p { margin-top: 0; margin-bottom: 0; color: var(--quiet); font-size: 17px; line-height: 1.5; }
+h2 { display: flex; align-items: center; gap: 12px; margin: 34px auto 12px; font-size: 21px; font-weight: 700; line-height: 1.25; letter-spacing: -.015em; }
+h3, h4 { margin: 22px auto 6px; font-size: 16.5px; font-weight: 650; line-height: 1.35; }
+/* Three blocks, like the stair on the overview */
+h2:not([data-pixel])::before {
+  content: ""; flex: none; width: 16px; height: 16px;
+  background: linear-gradient(var(--block-1) 0 0) 100% 0 / 8px 8px, linear-gradient(var(--block-2) 0 0) 0 100% / 8px 8px, linear-gradient(var(--block-3) 0 0) 100% 100% / 8px 8px;
+  background-repeat: no-repeat;
+}
+main > :is(progress, meter) { width: calc(100% - 52px); margin-inline: auto; }
+p, ul, ol, dl, pre, blockquote, figure, .table { margin-top: 0; margin-bottom: 14px; }
+section > :first-child:not(h2), article > :first-child, aside > :first-child { margin-top: 0; }
+section > :last-child, article > :last-child, aside > :last-child, li > :last-child { margin-bottom: 0; }
+ul, ol { padding-left: 22px; }
+main > :is(ul, ol):not([class]) { padding-left: 22px; }
+li { margin-bottom: 5px; }
+ul:not([class]) > li { list-style: none; position: relative; }
+ul:not([class]) > li::before { content: ""; position: absolute; left: -17px; top: .6em; width: 6px; height: 6px; background: var(--block-2); }
+ol:not([class]) > li::marker { color: var(--quiet); font-weight: 650; }
+b, strong, dt { color: var(--strong); font-weight: 650; }
+a { color: var(--link); text-decoration-thickness: 1px; text-underline-offset: 3px; }
+small { color: var(--quiet); }
+hr {
+  height: 8px; margin: 30px auto; border: 0;
+  background: repeating-linear-gradient(90deg, var(--block-4) 0 8px, var(--block-3) 0 16px, var(--block-2) 0 24px, var(--block-1) 0 32px, transparent 0 40px);
+}
+code, kbd { padding: 1px 5px; background: var(--rail); font: 13.5px/1.45 var(--mono); }
+pre { padding: 13px 15px; overflow: auto; background: var(--rail); font: 13.5px/1.55 var(--mono); }
+pre code { padding: 0; background: none; font: inherit; }
+blockquote { padding: 2px 0 2px 18px; border-left: 6px solid var(--block-3); color: var(--strong); font-size: 17px; }
+mark { background: var(--block-1); color: #041423; }
+img, svg, video { max-width: 100%; }
+
+/* One pixel cut from each corner, like the faces of the agents */
+.pixel, article, aside, .stats > *, .steps > li::before, button, input, select, textarea, pre, .chart, details {
+  clip-path: polygon(var(--dot) 0, calc(100% - var(--dot)) 0, calc(100% - var(--dot)) var(--dot), 100% var(--dot), 100% calc(100% - var(--dot)), calc(100% - var(--dot)) calc(100% - var(--dot)),
+    calc(100% - var(--dot)) 100%, var(--dot) 100%, var(--dot) calc(100% - var(--dot)), 0 calc(100% - var(--dot)), 0 var(--dot), var(--dot) var(--dot));
+}
+.pixel { --dot: 2px; display: block; flex: none; width: 32px; height: 32px; background: #042e56; }
+.pixel svg { display: block; width: 100%; height: 100%; }
+h3 > .pixel, h4 > .pixel { width: 26px; height: 26px; }
+:is(h3, h4)[data-pixel] { display: flex; align-items: center; gap: 10px; }
+:is(p, li, td, th, b, span, dt, button, summary, a, label, div)[data-pixel] > .pixel { display: inline-block; width: 24px; height: 24px; margin-right: 8px; vertical-align: -6px; }
+
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr)); gap: 12px; margin-block: 16px; }
+article { padding: 17px 18px; background: var(--side); }
+main > article { margin-block: 14px; }
+article > .pixel { width: 45px; height: 45px; margin-bottom: 12px; --dot: 3px; }
+article :is(h2, h3) { margin: 0 0 5px; }
+article h2 { font-size: 18px; }
+article h2:not([data-pixel])::before { display: none; }
+
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr)); gap: 12px; margin-block: 16px; }
+.stats > * { --block: var(--block-1); padding: 19px 16px 13px; background: linear-gradient(var(--block) 0 0) 0 0 / 100% 6px no-repeat var(--side); color: var(--quiet); font-size: 14px; line-height: 1.4; }
+.stats > :nth-child(4n+2) { --block: var(--block-2); }
+.stats > :nth-child(4n+3) { --block: var(--block-3); }
+.stats > :nth-child(4n+4) { --block: var(--good); }
+.stats b, .stats strong { display: block; margin-bottom: 3px; font: 700 27px/1.15 var(--sign); letter-spacing: -.025em; }
+
+aside { --sign-color: var(--block-3); display: flow-root; position: relative; margin-block: 16px; padding: 14px 18px 14px 66px; background: linear-gradient(var(--sign-color) 0 0) 0 0 / 6px 100% no-repeat color-mix(in oklab, var(--sign-color) 11%, var(--side)); }
+aside > .pixel { position: absolute; left: 20px; top: 13px; width: 32px; height: 32px; }
+aside.good { --sign-color: var(--good); }
+aside.warning { --sign-color: var(--block-1); }
+aside.bad { --sign-color: var(--bad); }
+
+.steps { list-style: none; padding: 0; counter-reset: step; }
+.steps > li { position: relative; min-height: 32px; margin: 0; padding: 3px 0 18px 48px; counter-increment: step; }
+.steps > li::before { content: counter(step); position: absolute; left: 0; top: 0; width: 32px; height: 32px; background: var(--accent); color: var(--on-accent); font: 700 15px/32px var(--sign); text-align: center; }
+.steps > li:not(:last-child)::after { content: ""; position: absolute; left: 14px; top: 38px; bottom: 5px; width: 4px; background: repeating-linear-gradient(var(--line) 0 4px, transparent 0 8px); }
+.steps > li > :is(b, strong, h3):first-child { display: block; margin: 0; }
+
+.timeline { list-style: none; padding: 0 0 0 4px; }
+.timeline > li { position: relative; margin: 0; padding: 0 0 18px 28px; border-left: 4px solid var(--line); }
+.timeline > li:last-child { padding-bottom: 2px; border-color: transparent; }
+.timeline > li::before { content: ""; position: absolute; left: -10px; top: 4px; width: 16px; height: 16px; background: var(--block-1); box-shadow: inset 0 0 0 4px var(--block-2); }
+.timeline time { display: block; color: var(--quiet); font-size: 13.5px; font-weight: 600; }
+
+.table { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 14.5px; line-height: 1.45; }
+caption { padding-bottom: 8px; color: var(--strong); font-weight: 650; text-align: left; }
+th, td { padding: 9px 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; overflow-wrap: normal; }
+th { color: var(--strong); font-weight: 650; }
+thead th, tr:first-child > th:not([scope=row]) { border-bottom: 4px solid var(--raised); }
+tbody tr:hover { background: var(--over); }
+.number { text-align: right; font-variant-numeric: tabular-nums; }
+
+/* A chart is the same table, with a bar of blocks in each cell. */
+.chart { margin-block: 14px; padding: 16px 18px; background: var(--side); }
+.chart table, .chart tbody { display: block; }
+.chart thead, .chart tr.names { display: none; }
+.chart caption { display: block; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-bottom: 12px; color: var(--ink); font-size: 13.5px; }
+.legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 7px; background: var(--color); }
+/* One series needs no color key. */
+.legend span:only-child::before { display: none; }
+.chart tr { display: grid; grid-template-columns: minmax(64px, 27%) minmax(0, 1fr); gap: 3px 12px; align-items: center; padding: 5px 4px; }
+.chart :is(td, th) { display: flex; align-items: center; gap: 9px; grid-column: 2; padding: 0; border: 0; color: var(--strong); font-weight: 400; font-variant-numeric: tabular-nums; }
+.chart :is(td, th):first-child { grid-column: 1; grid-row: 1 / span var(--count); color: var(--ink); }
+.bar { flex: none; width: max(8px, round(var(--part) * (100% - 80px), 10px) - 2px); height: 14px; background: repeating-linear-gradient(90deg, var(--color) 0 8px, transparent 0 10px); }
+.bar.none { width: 0; }
+.columns tbody { display: flex; align-items: flex-end; gap: 4px; overflow-x: auto; }
+.columns tr { flex: 1 0 calc(var(--count) * 14px + 12px); grid-template-columns: minmax(0, 1fr) repeat(var(--count), minmax(10px, 34px)) minmax(0, 1fr); align-items: end; gap: 6px 2px; padding: 4px 2px; min-width: 0; }
+.columns :is(td, th) { flex-direction: column-reverse; gap: 5px; grid-area: 1 / 2; min-width: 0; font-size: 12.5px; }
+.columns :is(td, th):nth-child(3) { grid-column: 3; }
+.columns :is(td, th):nth-child(4) { grid-column: 4; }
+.columns :is(td, th):first-child { grid-area: 2 / 1 / auto / -1; justify-self: stretch; padding-top: 6px; border-top: 4px solid var(--line); color: var(--quiet); text-align: center; }
+.columns .bar { width: 100%; height: max(8px, round(var(--part) * 160px, 10px) - 2px); background: repeating-linear-gradient(0deg, var(--color) 0 8px, transparent 0 10px); }
+.columns .bar.none { height: 0; }
+/* With many columns, a value shows when you point at it. */
+.columns.many td .value { visibility: hidden; white-space: nowrap; }
+.columns.many tr:hover .value { visibility: visible; }
+
+.tabs > nav { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 16px; border-bottom: 4px solid var(--raised); }
+.tabs > nav button { clip-path: none; min-height: 36px; padding: 6px 15px; background: none; color: var(--quiet); }
+.tabs > nav button:hover { background: var(--over); color: var(--strong); }
+.tabs > nav button[aria-selected="true"] { background: var(--raised); color: var(--strong); }
+.tabs { margin-block: 18px; }
+
+details { margin-block: 8px; padding: 0 16px; background: var(--side); }
+details[open] { padding-bottom: 14px; }
+summary { display: flex; align-items: center; gap: 11px; margin: 0 -16px; padding: 11px 16px; color: var(--strong); font-weight: 600; cursor: pointer; list-style: none; }
+summary::-webkit-details-marker { display: none; }
+/* A plus of blocks that becomes a minus */
+summary::before { content: ""; flex: none; width: 12px; height: 12px; background: linear-gradient(var(--block-1) 0 0) 50% 50% / 4px 12px no-repeat, linear-gradient(var(--block-1) 0 0) 50% 50% / 12px 4px no-repeat; }
+details[open] > summary::before { background: linear-gradient(var(--block-1) 0 0) 50% 50% / 12px 4px no-repeat; }
+
+button, input, select, textarea { font: inherit; color: inherit; }
+button { min-height: 38px; padding: 7px 17px; border: 0; background: var(--accent); color: var(--on-accent); font-weight: 600; cursor: pointer; }
+button:hover { background: color-mix(in oklab, var(--accent), #fff 12%); }
+button:disabled { opacity: .5; cursor: default; }
+input:not([type=checkbox], [type=radio], [type=range], [type=color]), select, textarea { max-width: 100%; min-height: 38px; padding: 7px 12px; border: 0; background: var(--rail); color: var(--strong); }
+select { background: var(--raised); }
+input:is([type=checkbox], [type=radio], [type=range]) { accent-color: var(--accent); }
+input[type=checkbox] { width: 17px; height: 17px; vertical-align: -3px; }
+label { color: var(--strong); }
+::placeholder { color: var(--quiet); }
+progress, meter { appearance: none; display: block; width: 100%; height: 14px; margin-block: 6px; border: 0; background: repeating-linear-gradient(90deg, color-mix(in oklab, var(--quiet) 30%, transparent) 0 8px, transparent 0 10px); }
+progress::-webkit-progress-bar { background: none; }
+progress::-webkit-progress-value { background: repeating-linear-gradient(90deg, var(--block-1) 0 8px, var(--main) 0 10px); }
+meter::-webkit-meter-inner-element, meter::-webkit-meter-bar { height: 14px; border: 0; background: none; }
+meter::-webkit-meter-optimum-value { background: repeating-linear-gradient(90deg, var(--block-1) 0 8px, var(--main) 0 10px); }
+
+main > footer { margin-top: 32px; padding-top: 18px; background: repeating-linear-gradient(90deg, var(--line) 0 4px, transparent 0 8px) 0 0 / 100% 4px no-repeat; color: var(--quiet); font-size: 14px; }
+.problem { color: var(--bad-text); font-size: 13.5px; }
+
+@media (max-width: 680px) {
+  .stats:has(> :nth-child(4):last-child) { grid-template-columns: 1fr 1fr; }
+}
+@media (max-width: 520px) {
+  main > *, main > :is(progress, meter), main > header > :not(.scene) { width: calc(100% - 32px); }
+  .scene { height: 104px; }
+  .chart { padding: 14px 12px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .bar { animation: grow .5s steps(8) backwards; }
+  @keyframes grow { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0); } }
+  .columns .bar { animation-name: rise; }
+  @keyframes rise { from { clip-path: inset(100% 0 0 0); } to { clip-path: inset(0); } }
+}

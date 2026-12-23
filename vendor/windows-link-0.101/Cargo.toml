@@ -1,0 +1,9 @@
+# A stand-in for the windows-link crate, see the comment in src/lib.rs.
+[package]
+name = "windows-link"
+version = "0.101.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "windows_link"

@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>The Office</title>
+  <link rel="icon" href="/icon.png" type="image/png" sizes="256x256">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/custom.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <nav id="rail" aria-label="Agents">
+    <div class="stop" id="home"><button class="face" aria-label="Overview"></button><span class="mark" hidden></span></div>
+    <hr>
+    <div id="faces"></div>
+    <div class="stop"><button class="face add" id="add" aria-label="Add an agent"></button></div>
+    <span class="space"></span>
+    <div class="stop"><button class="face quiet" id="settings" aria-label="Settings"></button></div>
+  </nav>
+
+  <main id="room">
+    <div id="overview">
+      <header id="hall">
+        <div class="sign">
+          <p id="sign">The Office</p>
+          <h1 id="headline" role="status"></h1>
+          <div id="summary"></div>
+        </div>
+        <div id="parade" aria-hidden="true"></div>
+      </header>
+      <div id="floor"></div>
+    </div>
+    <section id="general" aria-label="General chat">
+      <div class="recent" hidden>
+        <header>
+          <h2 data-chat></h2>
+          <button class="tool-button" data-do="fresh" aria-label="Start a new conversation" title="Start a new conversation"></button>
+          <button class="tool-button" data-do="hide" aria-label="Hide the messages" title="Hide the messages"></button>
+        </header>
+        <div class="body"></div>
+      </div>
+      <footer class="foot"></footer>
+    </section>
+  </main>
+
+  <section id="desk" hidden aria-label="Agent"></section>
+
+  <dialog id="dialog"></dialog>
+  <div id="tip" aria-hidden="true"></div>
+  <div id="toast" role="alert"></div>
+</body>
+</html>

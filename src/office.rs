@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -18,7 +18,7 @@ use crate::desk::{
     Access, Answer, Body, Delivery, Desk, Engine, Item, Look, Note, Origin, Setup, Status, Task,
 };
 use crate::timer::Timer;
-use crate::{claude, codex, copilot, git, notify, ollama, undo};
+use crate::{claude, codex, copilot, git, notify, ollama, retell, undo};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -298,6 +298,44 @@ impl Seat {
         (self.claude, self.copilot, self.codex) = (None, None, None);
     }
 
+    /// Another engine goes on with this conversation. Its first message tells it the part until now.
+    fn hand_over(&mut self, old: (Engine, String)) {
+        self.end_program();
+        self.desk.session = None;
+        self.desk.stale_prompt = false;
+        self.history.clear();
+        self.allowed.clear();
+        self.was_stopped = false;
+        let said = |item: &Item| matches!(item.body, Body::User { .. });
+        if !self.items.iter().any(said) {
+            self.desk.took_over = None;
+            return;
+        }
+        let Setup { name, engine, model, .. } = &self.desk.setup;
+        let text = match engine.name() {
+            Some(other) => format!(
+                "From here, {name} works with {other}. With your next message, the conversation until now goes to {}.",
+                engine.company()
+            ),
+            None => format!(
+                "From here, {name} works with {model} on this computer. The model gets the conversation until now \
+                 with your next message."
+            ),
+        };
+        // You can change your mind before you send something.
+        match self.items.last().map(|item| item.id).filter(|id| self.desk.took_over == Some(*id)) {
+            Some(last) => self.edit(last, |body| {
+                if let Body::Switch { text: before, .. } = body {
+                    *before = text;
+                }
+            }),
+            None => {
+                let (engine, model) = old;
+                self.desk.took_over = Some(self.push(Body::Switch { engine, model, text }));
+            }
+        }
+    }
+
     /// Writes the result of a tool call on its item.
     pub fn tool_result(&mut self, id: &str, result: &str, good: bool) {
         if let Some(item) = self.step_item(id) {
@@ -388,6 +426,7 @@ struct State {
     seats: Vec<Seat>,
     /// The part of the five-hour Claude limit that is used, from 0 to 1.
     limit: Option<f64>,
+    chatgpt: codex::Limits,
 }
 
 impl State {
@@ -473,7 +512,13 @@ impl Office {
             copilot_models: Mutex::default(),
             codex_models: Mutex::default(),
             events,
-            state: Mutex::new(State { settings: file.settings, accounts: file.accounts, seats, limit: None }),
+            state: Mutex::new(State {
+                settings: file.settings,
+                accounts: file.accounts,
+                seats,
+                limit: None,
+                chatgpt: codex::Limits::default(),
+            }),
             disk: Mutex::new(()),
         }))
     }
@@ -601,18 +646,24 @@ impl Office {
                 if s.busy {
                     return Err(format!("{} is at work. Stop the work first.", old.name));
                 }
-                let fresh = old.engine != setup.engine || old.folder != setup.folder;
+                let (fresh, other) = (old.folder != setup.folder, old.engine != setup.engine);
+                let before = (old.engine, old.model.clone());
                 s.desk.stale_prompt |= old.role != setup.role || old.name != setup.name;
                 s.desk.next = next;
                 s.desk.setup = setup;
                 s.allowed.clear();
                 // The next message starts the program again with the new settings.
                 s.end_program();
+                if other && !fresh {
+                    s.hand_over(before);
+                }
                 Ok(fresh)
             })
             .ok_or(NO_DESK)??;
         if fresh {
             self.new_conversation(id)?;
+        } else {
+            self.save_talk(id);
         }
         self.with(id, |s| s.show());
         self.timers_changed.notify_one();
@@ -701,6 +752,7 @@ impl Office {
             undo::forget(self, id, &mut s.undo);
             s.desk.news.clear();
             s.desk.session = None;
+            s.desk.took_over = None;
             s.desk.stale_prompt = false;
             s.rev += 1;
             s.emit(&json!({"type": "cleared", "desk": s.desk.id, "rev": s.rev}));
@@ -742,28 +794,29 @@ impl Office {
         let name = settings.general_name.clone();
         self.check_name(&name, Some(GENERAL))?;
         let (engine, model) = (settings.general_engine, settings.general_model.clone());
-        let new_engine = self
-            .with(GENERAL, |s| {
-                let old = &mut s.desk.setup;
-                if (old.engine, &old.model, &old.name) == (engine, &model, &name) {
-                    return Ok(false);
-                }
-                if s.busy {
-                    let name = &old.name;
-                    return Err(format!(
-                        "{name} is at work. Stop the work before you change the name or the model."
-                    ));
-                }
-                let new_engine = old.engine != engine;
-                s.desk.stale_prompt |= old.name != name;
-                (old.engine, old.model, old.name) = (engine, model, name);
-                s.end_program();
-                Ok(new_engine)
-            })
-            .ok_or(NO_DESK)??;
-        if new_engine {
-            self.new_conversation(GENERAL)?;
-        }
+        self.with(GENERAL, |s| {
+            let old = &mut s.desk.setup;
+            if (old.engine, &old.model, &old.name) == (engine, &model, &name) {
+                return Ok(());
+            }
+            if s.busy {
+                let name = &old.name;
+                return Err(format!(
+                    "{name} is at work. Stop the work before you change the name or the model."
+                ));
+            }
+            let new_engine = old.engine != engine;
+            let before = (old.engine, old.model.clone());
+            s.desk.stale_prompt |= old.name != name;
+            (old.engine, old.model, old.name) = (engine, model, name);
+            s.end_program();
+            if new_engine {
+                s.hand_over(before);
+            }
+            Ok(())
+        })
+        .ok_or(NO_DESK)??;
+        self.save_talk(GENERAL);
         self.lock().settings = settings;
         self.announce();
         self.save();
@@ -773,6 +826,35 @@ impl Office {
     pub fn set_limit(&self, used: f64) {
         self.lock().limit = Some(used);
         self.announce();
+    }
+
+    /// The limits of your ChatGPT plan. After `read` they are complete, and during the work only a part comes.
+    pub fn set_chatgpt(&self, windows: Vec<codex::Window>, complete: bool) {
+        let new = {
+            let old = &mut self.lock().chatgpt.windows;
+            let before = old.clone();
+            codex::merge(old, windows, complete);
+            *old != before
+        };
+        if new {
+            self.announce();
+        }
+    }
+
+    /// The office must ask Codex for the limits now. Without a window or an OpenAI agent, nobody needs them.
+    pub fn due_for_limits(&self, now: u64) -> bool {
+        let state = &mut *self.lock();
+        let used = state.seats.iter().any(|s| s.desk.setup.engine == Engine::OpenAi);
+        let due = used && self.windows.load(Ordering::Relaxed) > 0 && state.chatgpt.is_old(now);
+        if due {
+            state.chatgpt.read = now;
+        }
+        due
+    }
+
+    /// You signed in, so the limits can be those of another plan.
+    pub fn forget_limits(&self) {
+        self.lock().chatgpt = codex::Limits::default();
     }
 
     // Git
@@ -951,7 +1033,17 @@ impl Office {
 
     fn start(self: &Arc<Self>, id: &str, turn: u64, text: &str) {
         let news = self.with(id, |s| std::mem::take(&mut s.desk.news)).unwrap_or_default();
-        let text = &undo::with_news(text, news);
+        let mut text = undo::with_news(text, news);
+        let story = self.with(id, |s| retell::story(&s.desk, &s.items)).flatten();
+        if let Some(story) = story.and_then(|story| story.tell(&self.home)) {
+            if self.with(id, |s| s.desk.setup.engine) == Some(Engine::Ollama) {
+                // In a message of its own, it can go away when the window is full.
+                self.with(id, |s| s.history = vec![json!({"role": "user", "content": story})]);
+            } else {
+                text = format!("{story}\n\nMy new message:\n\n{text}");
+            }
+        }
+        let text = &text;
         match self.with(id, |s| s.desk.setup.engine) {
             Some(Engine::Claude) => {
                 if let Err(problem) = claude::send(self, id, text) {
@@ -978,6 +1070,18 @@ impl Office {
             }
             None => {}
         }
+    }
+
+    /// Gives an agent another model, which goes on with your last message.
+    pub fn go_on_with(self: &Arc<Self>, id: &str, engine: Engine, model: String) -> Result<(), String> {
+        if id == GENERAL {
+            let settings = Settings { general_engine: engine, general_model: model, ..self.settings() };
+            self.change_settings(settings)?;
+        } else {
+            let setup = self.with(id, |s| s.desk.setup.clone()).ok_or(NO_DESK)?;
+            self.change_desk(id, Setup { engine, model, ..setup })?;
+        }
+        self.send(id, "Continue with my last message.", None)
     }
 
     /// Gives the agent your last message again, in the same turn.
@@ -1235,6 +1339,7 @@ fn state_event(state: &State) -> Value {
         "settings": state.settings,
         "accounts": state.accounts,
         "limit": state.limit,
+        "chatgpt": state.chatgpt.windows,
         "general": state.general().map(Seat::view),
         "desks": state.agents().map(Seat::view).collect::<Vec<_>>(),
     })
@@ -1260,8 +1365,8 @@ fn general_desk(home: &Path, saved: Desk, settings: &Settings) -> Desk {
         look,
         ..Setup::default()
     };
-    let Desk { session, stale_prompt, .. } = saved;
-    Desk { id: GENERAL.into(), setup, session, stale_prompt, ..Desk::default() }
+    let Desk { session, stale_prompt, took_over, .. } = saved;
+    Desk { id: GENERAL.into(), setup, session, stale_prompt, took_over, ..Desk::default() }
 }
 
 /// True when only the look, the timer or the account is different. You can change those at any time.
@@ -1473,7 +1578,8 @@ mod tests {
 
         let talk = |office: &Shared| office.with(GENERAL, |s| s.items.len()).unwrap();
         office.with(GENERAL, |s| {
-            s.push(Body::Say { text: "Hello".into() });
+            let (delivery, origin) = (Delivery::Sent, Origin::Direct);
+            s.push(Body::User { text: "Hello".into(), delivery, from: None, origin });
             s.desk.session = Some("s1".into());
         });
         let model = |engine, model: &str| Settings {
@@ -1502,8 +1608,13 @@ mod tests {
         assert!(office.change_settings(model(Engine::Ollama, "qwen")).is_err());
         assert_eq!(office.settings().general_model, "opus");
         office.with(GENERAL, |s| s.busy = false);
+        // Another engine goes on with the same conversation, and it has no session yet.
         office.change_settings(model(Engine::Ollama, "qwen")).unwrap();
-        assert_eq!(talk(&office), 0);
+        let (session, last, start) = office
+            .with(GENERAL, |s| (s.desk.session.clone(), s.items.last().map(|i| i.id), s.desk.took_over))
+            .unwrap();
+        assert_eq!((session, start), (None, last));
+        assert!(talk(&office) > 1 && last.is_some());
         std::fs::remove_dir_all(&office.home).unwrap();
     }
 

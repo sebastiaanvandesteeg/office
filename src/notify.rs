@@ -116,6 +116,7 @@ fn ready(office: &Shared, id: &str) {
                 Some((format!("{name} is ready"), format!("You have a new page: {title}"), name))
             }
             Body::Error { text } => Some((format!("{name} has a problem"), text.clone(), name)),
+            Body::Limit { text } => Some((format!("{name} is at its limit"), text.clone(), name)),
             _ => None,
         }
     });

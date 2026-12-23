@@ -118,11 +118,17 @@ fn start(office: &Shared, id: &str) -> Result<(), String> {
         kill: process.kill.clone(),
         say: None,
         think: None,
+        limit: false,
         stopping: None,
     };
     office.with(id, |s| s.claude = Some(process));
     tokio::spawn(desk.listen(child, stdout));
     Ok(())
+}
+
+/// If this computer has Claude Code.
+pub fn is_here(settings: &Settings) -> bool {
+    find(settings).is_ok()
 }
 
 fn find(settings: &Settings) -> Result<PathBuf, String> {
@@ -228,6 +234,8 @@ struct Listener {
     /// The items that get the streamed text.
     say: Option<u64>,
     think: Option<u64>,
+    /// The last error was about the limit of your plan.
+    limit: bool,
     /// You pressed Stop. At this time we end the process.
     stopping: Option<Instant>,
 }
@@ -329,6 +337,10 @@ impl Listener {
                 self.with(|s| s.doing("Tidies its memory"));
             }
             "stream_event" if !helper => self.stream(&message["event"]),
+            // Claude Code writes an error as an answer too. The result has the same text.
+            "assistant" if !message["error"].is_null() => {
+                self.limit = matches!(message["error"].as_str(), Some("rate_limit" | "billing_error"));
+            }
             "assistant" => self.assistant(&message["message"], helper),
             "user" if !helper => {
                 for part in message["message"]["content"].as_array().into_iter().flatten() {
@@ -504,6 +516,7 @@ impl Listener {
 
     fn result(&mut self, message: &Value) {
         let stopped = self.stopping.take().is_some();
+        let limit = std::mem::take(&mut self.limit);
         let turn = self.with(|s| {
             let mut lost = false;
             if stopped {
@@ -518,7 +531,7 @@ impl Listener {
                 if lost {
                     forget(s);
                 } else {
-                    s.push(Body::Error { text });
+                    s.push(if limit { Body::Limit { text } } else { Body::Error { text } });
                 }
             }
             (s.turn, lost)

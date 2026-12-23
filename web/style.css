@@ -263,6 +263,7 @@ button.chip:hover { background: var(--over); color: var(--strong); }
 .engine { margin: auto 8px 8px; padding: 11px 13px; border-radius: 10px; background: var(--rail); font-size: 13px; color: var(--quiet); }
 .engine b { display: flex; justify-content: space-between; gap: 8px; color: var(--strong); font-size: 13.5px; }
 .engine .meter { margin-top: 9px; }
+.engine small { display: block; margin-top: 7px; font-size: 13px; }
 .engine .meter i { flex: 1; }
 
 #talk { flex: 1; min-width: 0; display: flex; flex-direction: column; }
@@ -368,6 +369,21 @@ pre code { background: none; padding: 0; font: inherit; }
 .file-line { display: flex; gap: 8px; font-size: 14px; }
 .file-line > span:last-child { min-width: 0; overflow-wrap: anywhere; }
 .undo { display: grid; gap: 12px; }
+.task-lines { display: grid; gap: 12px; min-height: 0; padding: 12px; overflow: auto; outline: none; }
+.task-lines > .hint { margin: 0 4px; }
+.task-file { min-width: 0; border-radius: 9px; background: var(--side); }
+.task-file summary { display: flex; align-items: baseline; gap: 8px; padding: 9px 13px; font-size: 14px; cursor: pointer; list-style: none; }
+.task-file summary::-webkit-details-marker { display: none; }
+.task-file summary > [data-file] { flex: 1; min-width: 0; color: var(--strong); font-weight: 600; overflow-wrap: anywhere; }
+.task-file > .hint { margin: 0; padding: 0 13px 11px; }
+.task-file > .button { margin: 0 13px 12px; }
+.task-file > pre { max-width: none; max-height: none; border: 0; border-radius: 0 0 9px 9px; background: var(--main); }
+.size { display: inline-flex; gap: 8px; font: 13px var(--mono); }
+.size .more { color: var(--good); }
+.size .less { color: var(--bad-text); }
+.sheet-bar .size { margin: 0 8px; }
+.sheet-bar .size b { flex: none; margin: 0; color: inherit; font: inherit; }
+.sheet-bar .button { display: inline-flex; align-items: center; gap: 7px; }
 .undo > * { margin: 0; }
 .undo .file-list { padding: 9px 12px; border-radius: 8px; background: var(--main); }
 .undo .task-words { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
@@ -378,6 +394,11 @@ pre code { background: none; padding: 0; font: inherit; }
 .card h4 small { display: block; color: var(--quiet); font-size: 13.5px; font-weight: 400; }
 .card.error { border-color: var(--bad); white-space: pre-wrap; color: var(--bad-text); }
 .card pre { background: var(--main); }
+.go-on { display: grid; gap: 10px; white-space: normal; color: var(--quiet); }
+.go-on[hidden] { display: none; }
+.go-on small { font-size: 13.5px; }
+.go-on .button { display: inline-flex; align-items: center; gap: 7px; }
+.card .go-on .button.main { background: var(--accent); color: var(--on-accent); }
 .settings { display: grid; gap: 10px; margin: 0; }
 .settings div { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 12px; }
 .settings dt { color: var(--quiet); font-size: 13.5px; }
@@ -390,6 +411,9 @@ pre code { background: none; padding: 0; font: inherit; }
 .change .diff-name { color: var(--strong); font-weight: 600; }
 .change .diff-name:not(:first-child) { margin-top: 10px; }
 .change .diff-gap { color: var(--quiet); }
+/* The number is not in the text, so a copy of the lines does not have it. */
+.change.numbers i { position: relative; padding-left: 64px; }
+.change.numbers i::before { content: attr(data-at); position: absolute; left: 0; width: 50px; color: var(--quiet); text-align: right; }
 
 .foot { padding: 0 16px 8px; }
 .composer { display: flex; align-items: flex-end; gap: 4px; padding: 5px 6px 5px 16px; border-radius: 12px; background: var(--raised); }
@@ -447,6 +471,7 @@ pre code { background: none; padding: 0; font: inherit; }
 dialog { width: min(660px, calc(100vw - 32px)); max-height: calc(100vh - 48px); padding: 26px 28px; border: 0; border-radius: 16px; background: var(--main); color: var(--ink); box-shadow: 0 0 0 1px var(--line), 0 24px 70px rgb(0 0 0 / .6); overflow: auto; }
 dialog.wide { width: min(1120px, calc(100vw - 32px)); height: calc(100vh - 48px); padding: 0; overflow: hidden; border-radius: 0; }
 dialog.wide[open] { display: flex; flex-direction: column; }
+dialog.wide.fit { height: auto; max-height: calc(100vh - 48px); }
 dialog.wide iframe { flex: 1; width: 100%; min-height: 0; border: 0; }
 dialog[open] { animation: rise .2s ease; }
 dialog::backdrop { background: rgb(0 0 0 / .68); }

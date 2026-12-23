@@ -20,7 +20,7 @@ use tokio::sync::broadcast::Receiver;
 
 use crate::desk::{Answer, Engine, Setup, Task};
 use crate::office::{Page, Search, Settings, Shared};
-use crate::{accounts, codex, copilot, files, git, lead, notify, ollama, pages, tools};
+use crate::{accounts, claude, codex, copilot, files, git, lead, notify, ollama, pages, tools};
 
 pub fn router(office: Shared) -> Router {
     Router::new()
@@ -49,16 +49,20 @@ pub fn router(office: Shared) -> Router {
         .route("/api/notes", post(pass_note))
         .route("/api/front", post(front))
         .route("/api/notice", post(notice))
+        .route("/api/startup", get(async || Json(crate::startup::state())))
+        .route("/api/startup", post(startup))
         .route("/api/quit", post(quit))
         .route("/api/desks", post(add_desk))
         .route("/api/desks/{id}", post(change_desk))
         .route("/api/desks/{id}", delete(remove_desk))
         .route("/api/desks/{id}/items", get(items))
         .route("/api/desks/{id}/send", post(send))
+        .route("/api/desks/{id}/continue", post(go_on))
         .route("/api/desks/{id}/stop", post(stop))
         .route("/api/desks/{id}/fresh", post(fresh))
         .route("/api/desks/{id}/answer", post(answer))
         .route("/api/desks/{id}/undo", post(undo))
+        .route("/api/desks/{id}/look", post(look))
         .route("/api/desks/{id}/tasks", post(tasks))
         .route("/api/desks/{id}/notes/{note}", post(handle_note))
         .route("/api/desks/{id}/files", post(find_files))
@@ -169,6 +173,7 @@ async fn page(file: &str) -> Response {
         "base.js": "text/javascript; charset=utf-8",
         "settings.js": "text/javascript; charset=utf-8",
         "git.js": "text/javascript; charset=utf-8",
+        "look.js": "text/javascript; charset=utf-8",
         "places.js": "text/javascript; charset=utf-8",
         "pictures.js": "text/javascript; charset=utf-8",
         "people.js": "text/javascript; charset=utf-8",
@@ -259,7 +264,7 @@ async fn models(State(office): State<Shared>) -> Json<Value> {
         Ok(list) => (list, None),
         Err(problem) => (Vec::new(), Some(problem)),
     };
-    Json(json!({"ollama": ollama, "problem": problem}))
+    Json(json!({"ollama": ollama, "problem": problem, "claude": claude::is_here(&office.settings())}))
 }
 
 /// If the local agents can search the web. See web.rs.
@@ -353,7 +358,10 @@ async fn login_state(State(office): State<Shared>, Part(engine): Part<Engine>) -
 
 async fn login(State(office): State<Shared>, Part(engine): Part<Engine>) -> Reply {
     match engine {
-        Engine::OpenAi => codex::login(&office).await?,
+        Engine::OpenAi => {
+            codex::login(&office).await?;
+            office.forget_limits();
+        }
         Engine::Copilot => copilot::login(&office).await?,
         // The next function has the error for these.
         Engine::Claude | Engine::Ollama => {}
@@ -404,6 +412,18 @@ async fn send(State(office): State<Shared>, Part(id): Part<String>, Json(message
     done()
 }
 
+#[derive(Deserialize)]
+struct Other {
+    engine: Engine,
+    model: String,
+}
+
+/// Another model goes on with the last message.
+async fn go_on(State(office): State<Shared>, Part(id): Part<String>, Json(other): Json<Other>) -> Reply {
+    office.go_on_with(&id, other.engine, other.model)?;
+    done()
+}
+
 async fn stop(State(office): State<Shared>, Part(id): Part<String>) -> Reply {
     office.stop(&id);
     done()
@@ -425,6 +445,17 @@ struct Back {
 
 async fn undo(State(office): State<Shared>, Part(id): Part<String>, Json(ask): Json<Back>) -> Reply {
     Ok(Json(crate::undo::step(&office, &id, ask.item, ask.undone, ask.check).await?))
+}
+
+#[derive(Deserialize)]
+struct Seen {
+    item: u64,
+    /// Only this file.
+    path: Option<String>,
+}
+
+async fn look(State(office): State<Shared>, Part(id): Part<String>, Json(ask): Json<Seen>) -> Reply {
+    Ok(Json(crate::undo::look(&office, &id, ask.item, ask.path.as_deref()).await?))
 }
 
 #[derive(Deserialize)]
@@ -532,6 +563,16 @@ struct Jobs {
 
 async fn git_jobs(State(office): State<Shared>, Part(id): Part<String>, Json(ask): Json<Jobs>) -> Reply {
     Ok(Json(json!(git::jobs(&office, &id, &ask.pipeline).await?)))
+}
+
+#[derive(Deserialize)]
+struct Startup {
+    on: bool,
+}
+
+/// Turns the start with Windows on or off.
+async fn startup(Json(wish): Json<Startup>) -> Reply {
+    Ok(Json(json!(crate::startup::change(wish.on)?)))
 }
 
 async fn quit(State(office): State<Shared>) -> Reply {

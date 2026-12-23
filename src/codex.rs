@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdout, Command};
@@ -18,7 +19,7 @@ use tokio::time::Instant;
 
 use crate::copilot::{AUTO, FREE, Model, Process, State, about, connect, introduce, problem_of};
 use crate::desk::{Access, Answer, Body, Desk, cut, describe, preview};
-use crate::office::{Office, Seat, Shared};
+use crate::office::{Office, Seat, Shared, now};
 use crate::tools::{KillTree, find_program, hide_window, in_project};
 use crate::{git, lead, pages, shell};
 
@@ -364,6 +365,10 @@ impl Listener {
         let params = &message["params"];
         match message["method"].as_str() {
             Some(method) if !message["id"].is_null() => self.question(method, &message["id"], params),
+            // This is about your plan, and not about a thread.
+            Some("account/rateLimits/updated") => {
+                self.office.set_chatgpt(windows_of(&params["rateLimits"]), false);
+            }
             Some(method) => {
                 let item = &params["item"];
                 if let (Some(id), Some("commandExecution" | "fileChange")) =
@@ -487,7 +492,9 @@ impl Listener {
         } else if info == "unauthorized" || status == Some(json!(401)) {
             self.no_login();
         } else if turn["status"] == "failed" {
-            self.finish(Some(Body::Error { text: problem_of(error) }));
+            let text = problem_of(error);
+            let limit = info.as_str().is_some_and(|info| LIMITS.contains(&info));
+            self.finish(Some(if limit { Body::Limit { text } } else { Body::Error { text } }));
         } else {
             self.finish(None);
         }
@@ -989,6 +996,97 @@ async fn models(office: &Shared) -> Result<Option<Vec<Model>>, String> {
     Ok(Some(shown.map(|m| Model { id: text(&m["model"]), name: text(&m["displayName"]) }).collect()))
 }
 
+/// The errors of Codex when your plan has no more use.
+const LIMITS: [&str; 7] = [
+    "usageLimitExceeded",
+    "sessionBudgetExceeded",
+    "rateLimitExceeded",
+    "apiKeySpendLimitExceeded",
+    "projectSpendLimitExceeded",
+    "organizationSpendLimitExceeded",
+    "gatewaySpendLimitExceeded",
+];
+
+/// How long the limits stay good. You can also use your plan outside the office.
+const LIMITS_STAY: u64 = 10 * 60 * 1000;
+
+/// A limit of your ChatGPT plan. A plan can have more than one, such as one for five hours and one for a week.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Window {
+    /// The part that is used, from 0 to 1.
+    used: f64,
+    minutes: u64,
+    /// The moment at which it starts again.
+    resets: Option<u64>,
+}
+
+#[derive(Default)]
+pub struct Limits {
+    pub windows: Vec<Window>,
+    /// The last moment at which the office asked for them.
+    pub read: u64,
+}
+
+impl Limits {
+    pub fn is_old(&self, now: u64) -> bool {
+        // The server needs a moment before a limit starts again.
+        let again = |window: &Window| window.resets.is_some_and(|at| at > self.read && at + 5000 <= now);
+        now >= self.read + LIMITS_STAY || self.windows.iter().any(again)
+    }
+}
+
+/// Reads the limits from what Codex tells about your plan.
+fn windows_of(plan: &Value) -> Vec<Window> {
+    // Some models have a limit of their own. The one with this name is for all the others.
+    if plan["limitId"].as_str().is_some_and(|id| id != "codex") {
+        return Vec::new();
+    }
+    let window = |window: &Value| {
+        Some(Window {
+            used: window["usedPercent"].as_f64()? / 100.0,
+            minutes: window["windowDurationMins"].as_u64().unwrap_or(0),
+            resets: window["resetsAt"].as_u64().map(|seconds| seconds * 1000),
+        })
+    };
+    [&plan["primary"], &plan["secondary"]].into_iter().filter_map(window).collect()
+}
+
+/// During the work, Codex can leave out a limit that did not change.
+pub fn merge(all: &mut Vec<Window>, news: Vec<Window>, complete: bool) {
+    if complete {
+        all.clear();
+    }
+    for new in news {
+        match all.iter_mut().find(|old| old.minutes == new.minutes) {
+            Some(old) => *old = new,
+            None => all.push(new),
+        }
+    }
+}
+
+/// Asks for the limits of your plan. With an API key there are none.
+async fn limits(office: &Shared) -> Result<Vec<Window>, String> {
+    let mut talk = Talk::open(office).await?;
+    if talk.call("account/read", json!({})).await?["account"]["type"] != "chatgpt" {
+        return Ok(Vec::new());
+    }
+    let answer = talk.call("account/rateLimits/read", json!({"excludeResetCreditDetails": true})).await?;
+    Ok(windows_of(&answer["rateLimits"]))
+}
+
+/// Keeps the limits of your ChatGPT plan up to date while a window is open.
+pub async fn keep_limits(office: Shared) {
+    loop {
+        if office.due_for_limits(now()) {
+            // Without an answer, the old ones stay until the next time.
+            if let Ok(Ok(windows)) = tokio::time::timeout(Duration::from_secs(40), limits(&office)).await {
+                office.set_chatgpt(windows, true);
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+}
+
 /// Opens the login of ChatGPT in your browser, and waits until you are ready.
 pub async fn login(office: &Shared) -> Result<(), String> {
     let mut talk = Talk::open(office).await?;
@@ -1018,6 +1116,28 @@ fn browse(address: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_limits_have_a_name_a_part_and_a_moment() {
+        let window = |used, minutes, resets| Window { used, minutes, resets };
+        let week = json!({"usedPercent": 40, "windowDurationMins": 10080, "resetsAt": 2000});
+        let hours = json!({"usedPercent": 7, "windowDurationMins": 300, "resetsAt": null});
+        let mut all = windows_of(&json!({"limitId": "codex", "primary": hours, "secondary": week}));
+        assert_eq!(all, [window(0.07, 300, None), window(0.4, 10080, Some(2_000_000))]);
+        assert!(windows_of(&json!({"limitId": "other", "primary": week, "secondary": null})).is_empty());
+        assert!(windows_of(&Value::Null).is_empty());
+
+        merge(&mut all, vec![window(0.09, 300, None)], false);
+        assert_eq!(all, [window(0.09, 300, None), window(0.4, 10080, Some(2_000_000))]);
+        merge(&mut all, vec![window(1.0, 10080, Some(2_000_000))], true);
+        assert_eq!(all.len(), 1);
+
+        let limits = Limits { windows: all, read: 1_900_000 };
+        assert!(!limits.is_old(2_004_000) && limits.is_old(2_005_000));
+        // The moment is over, and the answer after it did not change. Wait for the usual time.
+        let limits = Limits { read: 2_005_000, ..limits };
+        assert!(!limits.is_old(2_100_000) && limits.is_old(2_005_000 + LIMITS_STAY));
+    }
 
     #[test]
     fn the_newest_extension_wins() {

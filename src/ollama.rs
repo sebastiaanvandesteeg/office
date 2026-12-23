@@ -14,6 +14,11 @@ const CHARS_PER_TOKEN: usize = 3;
 /// Room for the tool list and the answer.
 const RESERVED_TOKENS: usize = 4096;
 
+/// The room for the conversation in a context window of this size, in characters.
+pub fn room(context: u32) -> usize {
+    (context as usize).saturating_sub(RESERVED_TOKENS).max(2048) * CHARS_PER_TOKEN
+}
+
 /// One message from you, until the model has nothing more to do.
 pub async fn turn(office: Shared, id: String, turn: u64, text: String) {
     office.with(&id, |s| {
@@ -65,7 +70,7 @@ async fn work(office: &Shared, id: &str) -> Result<(), String> {
             "name": pages::TOOL, "description": pages::about(), "parameters": pages::input(),
         }}));
     }
-    let limit = (setup.context as usize).saturating_sub(RESERVED_TOKENS).max(2048) * CHARS_PER_TOKEN;
+    let limit = room(setup.context);
 
     let ready = is_loaded(office, &settings.ollama_url, &setup.model).await;
     if ready == Some(false) {

@@ -2,7 +2,7 @@
 //! is what you can undo.
 //!
 //! The copies are in a Git folder of the office, one for each agent. So the repository of the project does not
-//! change, and a project without a repository works too.
+//! change, and a project without a repository works too. The window also shows the changed lines from them.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -28,6 +28,10 @@ const SAVE_TIME: Duration = Duration::from_secs(90);
 const KEEP: usize = 50;
 /// The number of files that the window shows.
 const SHOWN: usize = 100;
+/// The changed lines of a file, and of all files together, that the window gets at once. The others come when
+/// you ask for them.
+const LONG: usize = 40_000;
+const ALL_LINES: usize = 300_000;
 /// Folders that a program fills again. They are not in the copy, also when the project has no .gitignore.
 const SKIP: [&str; 5] = ["node_modules/", "__pycache__/", ".venv/", ".vs/", ".gradle/"];
 
@@ -708,13 +712,124 @@ pub async fn tidy(office: Shared) {
         }
         // Git can remove a copy that belongs to no task.
         let _ = std::fs::remove_file(home.join("tree"));
-        let mut gc = git::program(Some(&home.display().to_string()), false);
-        SETTINGS.iter().for_each(|setting| _ = gc.args(["-c", setting]));
-        let mut place = std::ffi::OsString::from("--git-dir=");
-        place.push(home.join("git"));
-        gc.arg(place).args(["gc", "--auto", "--quiet"]);
+        let mut gc = copies(&home);
+        gc.args(["gc", "--auto", "--quiet"]);
         let _ = finish(gc, None, Duration::from_secs(600)).await;
     }
+}
+
+/// A call to Git that works with the copies alone. It does not need the project folder.
+fn copies(home: &Path) -> std::process::Command {
+    let mut command = git::program(Some(&home.display().to_string()), false);
+    SETTINGS.iter().for_each(|setting| _ = command.args(["-c", setting]));
+    let mut place = std::ffi::OsString::from("--git-dir=");
+    place.push(home.join("git"));
+    command.arg(place);
+    command
+}
+
+const NO_COPY: &str = "The office does not have the copy of this task any more.";
+
+fn read_record(home: &Path, name: &str) -> Result<Record, String> {
+    let text = std::fs::read_to_string(record_path(home, name)).ok();
+    text.and_then(|text| serde_json::from_str(&text).ok()).ok_or(NO_COPY.into())
+}
+
+/// The record of the task that this item is about.
+fn task_of(seat: &Seat, item: u64) -> Result<(String, Undo), String> {
+    let found = seat.items().iter().find_map(|i| match &i.body {
+        Body::Changes { record, state, .. } if i.id == item => Some((record.clone(), *state)),
+        _ => None,
+    });
+    found.ok_or("This task is not in the conversation.".into())
+}
+
+/// The lines that a task changed, in all files or in one. This only reads the copies, so the agent can be at
+/// work, and later changes are not in it.
+pub async fn look(office: &Shared, id: &str, item: u64, path: Option<&str>) -> Result<Value, String> {
+    let (name, _) = office.with(id, |s| task_of(s, item)).ok_or(NO_DESK)??;
+    let home = home_of(office, id);
+    let record = read_record(&home, &name)?;
+    let wanted = record.files.iter().filter(|change| path.is_none_or(|path| path == change.path));
+    let files: Vec<&Change> = wanted.take(SHOWN).collect();
+
+    // Two small lists with these files. A file has its number as its name, so no path can cause trouble.
+    let list = |side: fn(&Change) -> &Entry| -> String {
+        let entries = files.iter().map(|change| side(change)).enumerate();
+        let lines = entries.filter_map(|(at, entry)| {
+            let (mode, hash) = entry.split_once(' ')?;
+            Some(format!("{mode} blob {hash}\t{at}\0"))
+        });
+        lines.chain(["\0".to_string()]).collect()
+    };
+    let lists = list(|change| &change.old) + &list(|change| &change.new);
+    let mut make = copies(&home);
+    make.args(["mktree", "-z", "--batch"]);
+    let trees = finish(make, Some(&lists), LIST_TIME).await?;
+    let [old, new] = trees.split_whitespace().collect::<Vec<_>>()[..] else { return Err(NO_COPY.into()) };
+    let compare = |kind: &[&str]| {
+        let mut command = copies(&home);
+        // Git shows no lines of a file that is larger.
+        command.args(["-c", "core.bigFileThreshold=1m", "diff-tree", "-r", "--no-renames", "--no-ext-diff"]);
+        command.args(["--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"]);
+        command.args(kind).args([old, new]);
+        finish(command, None, LIST_TIME)
+    };
+    // Lines that only end in another way look the same, so they are not in the lines but in a note.
+    let (lines, sizes) = tokio::join!(compare(&["-p", "--ignore-cr-at-eol"]), compare(&["--numstat"]));
+    let (mut lines, sizes) = (patches(&lines?), sizes_of(&sizes?));
+
+    let mut room = ALL_LINES;
+    let shown = files.iter().enumerate().map(|(at, change)| {
+        let text = lines.remove(&at).unwrap_or_default();
+        let size = |sign: char| text.lines().filter(|line| line.starts_with(sign)).count();
+        let (added, removed) = (size('+'), size('-'));
+        let note = match sizes.get(&at) {
+            Some(None) => "This is not a text file, or it is larger than 1 MB.",
+            Some(Some((0, 0))) if change.new.is_empty() => "The file was empty.",
+            Some(Some((0, 0))) if change.old.is_empty() => "The file is empty.",
+            Some(Some(_)) if text.is_empty() => "Only the ends of the lines changed.",
+            Some(Some(all)) if *all != (added, removed) => "The ends of other lines changed too.",
+            _ => "",
+        };
+        let fits = path.is_some() || text.len() <= LONG.min(room);
+        if fits {
+            room = room.saturating_sub(text.len());
+        }
+        json!({
+            "path": change.path, "kind": change.kind(), "added": added, "removed": removed, "note": note,
+            "lines": fits.then_some(text),
+        })
+    });
+    Ok(json!({"files": shown.collect::<Vec<_>>(), "count": record.files.len()}))
+}
+
+/// The changed lines of each file, without the lines about the file itself.
+fn patches(text: &str) -> HashMap<usize, String> {
+    let mut all: HashMap<usize, String> = HashMap::new();
+    let (mut file, mut head) = (None, true);
+    for line in text.split_inclusive('\n') {
+        // A line of a file always starts with a sign, so this can't be one.
+        if let Some(names) = line.strip_prefix("diff --git a/") {
+            (file, head) = (names.split(' ').next().and_then(|name| name.parse().ok()), true);
+            continue;
+        }
+        head &= !line.starts_with("@@");
+        if let (Some(file), false) = (file, head) {
+            all.entry(file).or_default().push_str(line);
+        }
+    }
+    all
+}
+
+/// The number of new and old lines of each file, or nothing when Git can't show them.
+fn sizes_of(text: &str) -> HashMap<usize, Option<(usize, usize)>> {
+    let size = |line: &str| {
+        let mut parts = line.split('\t');
+        let (added, removed, file) = (parts.next()?, parts.next()?, parts.next()?);
+        Some((file.parse().ok()?, added.parse().ok().zip(removed.parse().ok())))
+    };
+    text.lines().filter_map(size).collect()
 }
 
 /// What the undo does with each file.
@@ -771,11 +886,7 @@ pub async fn step(office: &Shared, id: &str, item: u64, undone: bool, check: boo
                     s.desk.setup.name
                 ));
             }
-            let found = s.items().iter().find_map(|i| match &i.body {
-                Body::Changes { record, state, .. } if i.id == item => Some((record.clone(), *state)),
-                _ => None,
-            });
-            let (record, state) = found.ok_or("This task is not in the conversation.")?;
+            let (record, state) = task_of(s, item)?;
             Ok((record, s.desk.setup.folder.clone(), state))
         })
         .ok_or(NO_DESK)??;
@@ -786,11 +897,7 @@ pub async fn step(office: &Shared, id: &str, item: u64, undone: bool, check: boo
         return Err(format!("{other} works in the same folder now. Wait until that work is ready."));
     }
     let home = home_of(office, id);
-    let text = std::fs::read_to_string(record_path(&home, &name));
-    let record: Record = text
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .ok_or("The office does not have the copy of this task any more.")?;
+    let record = read_record(&home, &name)?;
 
     let folder = std::path::absolute(folder).map_err(|e| e.to_string())?;
     let store = Store::open(home.clone(), &folder, record.top.clone()).await?;
@@ -972,6 +1079,78 @@ mod tests {
         assert_eq!((room.file("gone.txt"), room.file("thing/deep/new.txt")), (None, Some("new".into())));
         // The agent knows nothing of an undo that you took back.
         assert!(room.office.with(&room.id, |s| s.desk.news.is_empty()).unwrap());
+    }
+
+    #[tokio::test]
+    async fn you_can_look_at_the_lines_of_a_task() {
+        let room = Room::new();
+        let long = "a long line\n".repeat(LONG / 10);
+        for (path, text) in [
+            ("both.txt", "one\r\ntwo\r\nsame\r\n"),
+            ("ends.txt", "one\r\ntwo\r\n"),
+            ("gone.txt", "diff --git a/0 b/0\n@@ no\n"),
+            ("long.txt", ""),
+            ("picture", "a\0b"),
+        ] {
+            write(room.folder.join(path), text).unwrap();
+        }
+        let item = room.task(|folder| {
+            write(folder.join("both.txt"), "one\nthree\nsame\n").unwrap();
+            write(folder.join("ends.txt"), "one\ntwo\n").unwrap();
+            std::fs::remove_file(folder.join("gone.txt")).unwrap();
+            write(folder.join("long.txt"), &long).unwrap();
+            write(folder.join("picture"), "a\0c").unwrap();
+            create_dir_all(folder.join("new é")).unwrap();
+            write(folder.join("new é/a b.txt"), "hello").unwrap();
+            write(folder.join("new é/empty"), "").unwrap();
+        });
+        let item = item.await.unwrap();
+        // Later changes are not in it, also when the folder is not there any more.
+        remove_dir_all(&room.folder).unwrap();
+        let seen = look(&room.office, &room.id, item, None).await.unwrap();
+        let about = |file: &Value| {
+            let text = |key: &str| file[key].as_str().unwrap_or("-").to_string();
+            let size = (file["added"].as_u64().unwrap(), file["removed"].as_u64().unwrap());
+            (text("path"), text("kind"), size, text("lines"), text("note"))
+        };
+        let files: Vec<_> = seen["files"].as_array().unwrap().iter().map(about).collect();
+        let file = |path: &str, kind: &str, size: (u64, u64), lines: &str, note: &str| {
+            (path.to_string(), kind.to_string(), size, lines.to_string(), note.to_string())
+        };
+        let many = (LONG / 10) as u64;
+        assert_eq!(
+            files,
+            [
+                file(
+                    "both.txt",
+                    "changed",
+                    (1, 1),
+                    "@@ -1,3 +1,3 @@\n one\n-two\r\n+three\n same\n",
+                    "The ends of other lines changed too."
+                ),
+                file("ends.txt", "changed", (0, 0), "", "Only the ends of the lines changed."),
+                file("gone.txt", "deleted", (0, 2), "@@ -1,2 +0,0 @@\n-diff --git a/0 b/0\n-@@ no\n", ""),
+                file("long.txt", "changed", (many, 0), "-", ""),
+                file(
+                    "new é/a b.txt",
+                    "new",
+                    (1, 0),
+                    "@@ -0,0 +1 @@\n+hello\n\\ No newline at end of file\n",
+                    ""
+                ),
+                file("new é/empty", "new", (0, 0), "", "The file is empty."),
+                file("picture", "changed", (0, 0), "", "This is not a text file, or it is larger than 1 MB."),
+            ]
+        );
+        assert_eq!(seen["count"], 7);
+
+        let one = look(&room.office, &room.id, item, Some("long.txt")).await.unwrap();
+        assert_eq!(one["files"].as_array().unwrap().len(), 1);
+        assert!(one["files"][0]["lines"].as_str().unwrap().len() > long.len());
+        assert!(look(&room.office, &room.id, item + 1, None).await.is_err());
+        // A new conversation removes the copies.
+        remove_dir_all(home_of(&room.office, &room.id)).unwrap();
+        assert_eq!(look(&room.office, &room.id, item, None).await.unwrap_err(), NO_COPY);
     }
 
     #[tokio::test]

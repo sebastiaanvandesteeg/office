@@ -1,7 +1,5 @@
 //! The part of the notifications that talks to Windows. See notify.rs.
 
-use std::ffi::c_void;
-
 use windows::Data::Xml::Dom::XmlDocument;
 use windows::Foundation::{DateTime, IPropertyValue, IReference, PropertyValue, TypedEventHandler};
 use windows::UI::Notifications::{
@@ -11,6 +9,7 @@ use windows::UI::Notifications::{
 use windows::core::{HSTRING, IInspectable, Interface};
 
 use crate::office::{Office, Shared, now};
+use crate::registry;
 
 /// The name under which Windows knows this program.
 const PROGRAM: &str = "Moba.TheOffice";
@@ -19,42 +18,13 @@ const ICON: &[u8] = include_bytes!("../web/icon.png");
 /// A notification on the screen or in the list of Windows, and the time at which it goes away.
 pub struct Toast(ToastNotification, Option<u64>);
 
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain([0]).collect()
-}
-
 /// Tells Windows the name and the icon of this program. Windows shows no notifications without it.
 pub fn register(office: &Office) {
-    #[link(name = "advapi32")]
-    unsafe extern "system" {
-        fn RegSetKeyValueW(
-            key: isize,
-            path: *const u16,
-            name: *const u16,
-            kind: u32,
-            data: *const c_void,
-            size: u32,
-        ) -> i32;
-    }
-    const CURRENT_USER: isize = 0x8000_0001_u32 as i32 as isize;
-    const TEXT: u32 = 1;
     let icon = office.home.join("icon.png");
     let _ = std::fs::write(&icon, ICON);
-    let path = wide(&format!("Software\\Classes\\AppUserModelId\\{PROGRAM}"));
-    for (name, value) in [("DisplayName", "The Office"), ("IconUri", &icon.display().to_string())] {
-        let (name, value) = (wide(name), wide(value));
-        // SAFETY: all texts end with a zero and live until the call returns. The size is in bytes.
-        unsafe {
-            RegSetKeyValueW(
-                CURRENT_USER,
-                path.as_ptr(),
-                name.as_ptr(),
-                TEXT,
-                value.as_ptr().cast(),
-                (value.len() * 2) as u32,
-            )
-        };
-    }
+    let path = format!("Software\\Classes\\AppUserModelId\\{PROGRAM}");
+    let _ = registry::write(&path, "DisplayName", "The Office");
+    let _ = registry::write(&path, "IconUri", &icon.display().to_string());
 }
 
 fn notifier() -> windows::core::Result<ToastNotifier> {

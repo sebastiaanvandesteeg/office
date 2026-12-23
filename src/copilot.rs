@@ -535,7 +535,8 @@ impl Listener {
         let last = if self.stopping.is_some() || result["stopReason"] == "cancelled" {
             info("Stopped.")
         } else if !error.is_null() {
-            Some(Body::Error { text: problem_of(error) })
+            let text = problem_of(error);
+            Some(if is_limit(&text) { Body::Limit { text } } else { Body::Error { text } })
         } else {
             match result["stopReason"].as_str() {
                 Some("max_tokens") => {
@@ -810,6 +811,14 @@ pub fn problem_of(error: &Value) -> String {
         Some(details) if details != message => format!("{message}: {details}"),
         _ => message.to_string(),
     }
+}
+
+/// Copilot has no code for a limit, so only its words tell it.
+fn is_limit(text: &str) -> bool {
+    let text = text.to_lowercase();
+    ["quota", "rate limit", "usage limit", "premium request", "additional usage"]
+        .iter()
+        .any(|w| text.contains(w))
 }
 
 /// The models in an answer, the model that Copilot uses now, and the option that changes it.

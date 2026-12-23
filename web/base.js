@@ -10,7 +10,7 @@ export const make = (html) => {
 
 export const GENERAL = 'general';
 /** The last state that the server sent. When it changes, the window gets the event "office". */
-export const office = { desks: [], general: null, settings: {}, accounts: [], limit: null };
+export const office = { desks: [], general: null, settings: {}, accounts: [], limit: null, chatgpt: [] };
 export const deskOf = (id) => (id === GENERAL ? office.general : office.desks.find((d) => d.id === id));
 
 // Server
@@ -46,7 +46,7 @@ export const attempt = async (work) => {
 
 // Models
 
-export const models = { ollama: [], problem: null, copilot: null, openai: null };
+export const models = { ollama: [], problem: null, claude: true, copilot: null, openai: null };
 export const CLAUDE_MODELS = [
   ['default', 'Your Claude Code default'], ['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku'], ['fable', 'Fable'],
 ];
@@ -121,6 +121,14 @@ export const date = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 
 export function when(at) {
   const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(at).setHours(0, 0, 0, 0)) / 864e5);
   return days < 2 ? `${days ? 'Yesterday' : 'Today'} at ${clock.format(at)}` : `${date.format(at)} ${clock.format(at)}`;
+}
+
+/** The day and the time of a moment in the next days, such as "Monday at 08:25". */
+const weekday = new Intl.DateTimeFormat('en', { weekday: 'long' });
+export function soon(at) {
+  const days = Math.round((new Date(at).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 864e5);
+  const day = days <= 0 ? 'today' : days === 1 ? 'tomorrow' : days < 7 ? weekday.format(at) : date.format(at);
+  return `${day} at ${clock.format(at)}`;
 }
 
 export const isHex = (text) => /^#[0-9a-f]{6}$/i.test(text ?? '');

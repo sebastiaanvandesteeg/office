@@ -17,10 +17,11 @@ use tokio::process::{Child, ChildStdout, Command};
 use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
 
+use crate::added::Message;
 use crate::desk::{Access, Answer, Body, Desk, Setup, cut, describe, preview};
 use crate::office::{Office, Seat, Shared};
 use crate::tools::{KillTree, find_program, hide_window};
-use crate::{git, pages};
+use crate::{added, git, pages};
 
 /// The model that lets Copilot choose.
 pub const AUTO: &str = "auto";
@@ -44,14 +45,14 @@ pub struct Model {
 /// Drop it to end the process: stdin closes, and the program stops. Codex uses it too.
 pub struct Process {
     pub number: u64,
-    pub prompts: mpsc::UnboundedSender<String>,
+    pub prompts: mpsc::UnboundedSender<Message>,
     pub stop: Arc<Notify>,
     pub kill: Arc<Notify>,
 }
 
 impl Process {
-    pub fn send(&self, text: &str) {
-        let _ = self.prompts.send(text.to_string());
+    pub fn send(&self, message: Message) {
+        let _ = self.prompts.send(message);
     }
 
     pub fn interrupt(&self) {
@@ -64,11 +65,11 @@ impl Process {
 }
 
 /// Sends a message, and starts Copilot first if it does not run.
-pub fn send(office: &Shared, id: &str, text: &str) -> Result<(), String> {
+pub fn send(office: &Shared, id: &str, message: Message) -> Result<(), String> {
     if office.with(id, |s| s.copilot.is_none()).unwrap_or(false) {
         start(office, id)?;
     }
-    office.with(id, |s| s.copilot.as_ref().map(|c| c.send(text)));
+    office.with(id, |s| s.copilot.as_ref().map(|c| c.send(message)));
     Ok(())
 }
 
@@ -147,7 +148,12 @@ fn start(office: &Shared, id: &str) -> Result<(), String> {
         office.with(id, |s| (s.desk.clone(), s.secret.clone())).ok_or(crate::office::NO_DESK)?;
     office.with(id, |s| s.doing("Starts Copilot"));
     let folder = PathBuf::from(&desk.setup.folder);
-    let mut child = command(office, &arguments(&desk.setup, &own_servers(&folder)), &folder)?;
+    let mut arguments = arguments(&desk.setup, &own_servers(&folder));
+    // Copilot can read the files that you add to a message.
+    let files = added::folder(&office.home, id);
+    let _ = std::fs::create_dir_all(&files);
+    arguments.extend(["--add-dir".to_string(), files.display().to_string()]);
+    let mut child = command(office, &arguments, &folder)?;
     let (lines, stdout) = connect(&mut child)?;
     let (prompts, inbox) = mpsc::unbounded_channel();
     let number = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -165,6 +171,7 @@ fn start(office: &Shared, id: &str) -> Result<(), String> {
         ready: false,
         fresh: false,
         waiting: VecDeque::new(),
+        pictures: false,
         stop: process.stop.clone(),
         kill: process.kill.clone(),
         say: None,
@@ -236,7 +243,9 @@ struct Listener {
     /// The session is new, so the first message tells the agent who it is.
     fresh: bool,
     /// The messages that came before the session was ready.
-    waiting: VecDeque<String>,
+    waiting: VecDeque<Message>,
+    /// This Copilot accepts pictures.
+    pictures: bool,
     stop: Arc<Notify>,
     kill: Arc<Notify>,
     /// The items that get the streamed text.
@@ -275,7 +284,7 @@ impl Listener {
         mut self,
         mut child: Child,
         stdout: ChildStdout,
-        mut inbox: mpsc::UnboundedReceiver<String>,
+        mut inbox: mpsc::UnboundedReceiver<Message>,
     ) {
         let mut tree = KillTree(child.id());
         let stderr = child.stderr.take();
@@ -305,9 +314,9 @@ impl Listener {
                     }
                     _ => break,
                 },
-                text = inbox.recv() => match text {
+                message = inbox.recv() => match message {
                     Some(text) if self.ready => self.prompt(&text),
-                    Some(text) => self.waiting.push_back(text),
+                    Some(message) => self.waiting.push_back(message),
                     // The desk no longer uses this process.
                     None => break,
                 },
@@ -376,7 +385,8 @@ impl Listener {
         }
     }
 
-    fn prompt(&mut self, text: &str) {
+    fn prompt(&mut self, message: &Message) {
+        let text = &message.text;
         // A new session, or a job that changed, needs the description of the agent.
         let stale = self.with(|s| std::mem::take(&mut s.desk.stale_prompt)).unwrap_or(false);
         let text = if std::mem::take(&mut self.fresh) || stale {
@@ -387,7 +397,11 @@ impl Listener {
             text.to_string()
         };
         self.with(|s| s.doing("Thinks"));
-        let params = json!({"sessionId": self.session, "prompt": [{"type": "text", "text": text}]});
+        let files = if self.pictures { message.files.as_slice() } else { &[] };
+        let picture = |kind: &str, data| json!({"type": "image", "mimeType": kind, "data": data});
+        let mut prompt = added::parts(files, picture);
+        prompt.push(json!({"type": "text", "text": text}));
+        let params = json!({"sessionId": self.session, "prompt": prompt});
         self.call(Call::Prompt, "session/prompt", &params);
     }
 
@@ -425,6 +439,9 @@ impl Listener {
             return;
         }
         let new = json!({"cwd": self.desk.setup.folder, "mcpServers": [self.server]});
+        if call == Call::Hello {
+            self.pictures = result["agentCapabilities"]["promptCapabilities"]["image"] == true;
+        }
         match call {
             Call::Hello if error.is_null() => match self.desk.session.clone() {
                 Some(session) if result["agentCapabilities"]["loadSession"] == true => {
@@ -494,8 +511,8 @@ impl Listener {
 
     fn begin(&mut self) {
         self.ready = true;
-        for text in std::mem::take(&mut self.waiting) {
-            self.prompt(&text);
+        for message in std::mem::take(&mut self.waiting) {
+            self.prompt(&message);
         }
     }
 
@@ -535,7 +552,8 @@ impl Listener {
         let last = if self.stopping.is_some() || result["stopReason"] == "cancelled" {
             info("Stopped.")
         } else if !error.is_null() {
-            Some(Body::Error { text: problem_of(error) })
+            let text = problem_of(error);
+            Some(if is_limit(&text) { Body::Limit { text } } else { Body::Error { text } })
         } else {
             match result["stopReason"].as_str() {
                 Some("max_tokens") => {
@@ -810,6 +828,14 @@ pub fn problem_of(error: &Value) -> String {
         Some(details) if details != message => format!("{message}: {details}"),
         _ => message.to_string(),
     }
+}
+
+/// Copilot has no code for a limit, so only its words tell it.
+fn is_limit(text: &str) -> bool {
+    let text = text.to_lowercase();
+    ["quota", "rate limit", "usage limit", "premium request", "additional usage"]
+        .iter()
+        .any(|w| text.contains(w))
 }
 
 /// The models in an answer, the model that Copilot uses now, and the option that changes it.

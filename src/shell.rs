@@ -111,10 +111,11 @@ fn split_line(line: &str) -> Option<Vec<String>> {
     quote.is_none().then_some(words)
 }
 
-/// True when the script only reads files in the project. "place" is the folder in which it runs.
-pub fn only_reads(script: &str, place: &str, project: &str) -> bool {
-    let project = Path::new(project);
-    if in_project(project, place).is_err() {
+/// True when the script only reads files in the project, or files that you added to a message. "place" is the
+/// folder in which it runs.
+pub fn only_reads(script: &str, place: &str, project: &str, added: &Path) -> bool {
+    let project = &[Path::new(project), added];
+    if in_project(project[0], place).is_err() {
         return false;
     }
     let Some(lines) = parse(script) else { return false };
@@ -183,7 +184,7 @@ fn plain(c: char) -> Option<char> {
     (c.is_ascii() && c != '\n' && c != '\r' || c.is_alphanumeric()).then_some(c)
 }
 
-fn reads(words: &[String], piped: bool, place: &str, project: &Path) -> bool {
+fn reads(words: &[String], piped: bool, place: &str, project: &[&Path]) -> bool {
     let name = words[0].to_lowercase();
     let rest = &words[1..];
     match name.as_str() {
@@ -203,7 +204,7 @@ fn reads(words: &[String], piped: bool, place: &str, project: &Path) -> bool {
 }
 
 /// A colon can be a drive of PowerShell, such as env: with your secrets. Only a file on a disk is good.
-fn cmdlet_word(word: &str, place: &str, project: &Path) -> bool {
+fn cmdlet_word(word: &str, place: &str, project: &[&Path]) -> bool {
     if word.starts_with('-') {
         // "-Wait" never ends, and "-FollowSymlink" leaves the project.
         let name = word.to_lowercase();
@@ -240,11 +241,12 @@ fn git_word(word: &str) -> bool {
         || word.strip_prefix("-n").is_some_and(number)
 }
 
-/// True when a word is not the path of something outside the project. Links are resolved.
-fn stays(word: &str, place: &str, project: &Path) -> bool {
+/// True when a word is not the path of something outside these folders. Links are resolved.
+fn stays(word: &str, place: &str, project: &[&Path]) -> bool {
     let outside = word.starts_with(['~', '\\', '/']) || word.split(['/', '\\']).any(|part| part == "..");
     // For a word that is not a file, such as a pattern, this looks at the folder in which the command runs.
-    !outside && in_project(project, &Path::new(place).join(word).to_string_lossy()).is_ok()
+    let full = Path::new(place).join(word);
+    !outside && project.iter().any(|folder| in_project(folder, &full.to_string_lossy()).is_ok())
 }
 
 #[cfg(test)]
@@ -298,8 +300,15 @@ mod tests {
             "Get-ChildItem src -Filter *.rs | Select-String 'fn main'",
             full.as_str(),
         ] {
-            assert!(only_reads(good, &place, &place), "{good}");
+            assert!(only_reads(good, &place, &place, Path::new("")), "{good}");
         }
+        // The files that you added to a message are in another folder.
+        let added = project("added-files");
+        let read = format!("Get-Content '{}'", added.join("a.txt").display());
+        assert!(only_reads(&read, &place, &place, &added));
+        assert!(!only_reads(&read, &place, &place, Path::new("")));
+        assert!(!only_reads(&read, &added.display().to_string(), &place, &added));
+        std::fs::remove_dir_all(added).unwrap();
         let _ = std::fs::remove_dir_all(folder);
     }
 
@@ -357,9 +366,9 @@ mod tests {
             "Get-Content a.txt # calc",
             "cat a.txt |",
         ] {
-            assert!(!only_reads(bad, &place, &place), "{bad}");
+            assert!(!only_reads(bad, &place, &place, Path::new("")), "{bad}");
         }
-        assert!(!only_reads("ls", "C:\\Windows", &place));
+        assert!(!only_reads("ls", "C:\\Windows", &place, Path::new("")));
         let _ = std::fs::remove_dir_all(folder);
     }
 }

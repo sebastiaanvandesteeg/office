@@ -102,8 +102,9 @@ fn real<Z: TimeZone>(zone: &Z, clock: NaiveDateTime) -> Option<DateTime<Z>> {
     zone.from_local_datetime(&clock).earliest().or_else(later)
 }
 
-/// Gives the agents their task at each moment.
-pub async fn keep_time(office: Shared) {
+/// Gives the agents their task at each moment. The first one comes after `wait`.
+pub async fn keep_time(office: Shared, wait: Duration) {
+    tokio::time::sleep(wait).await;
     loop {
         for (id, task) in office.due(now()) {
             if let Err(problem) = office.start_timer_task(&id, &task) {

@@ -16,6 +16,8 @@ A Claude agent uses the login of Claude Code on this computer, so it needs no AP
 
 When you close the window, agents that work continue. An agent or a general chat that waits for your answer also keeps the program open. An agent with a timer does the same, and so does a notification that waits for your reply. Without them, the program stops about 20 seconds after you close the last window. Start `office.exe` again to get the window back.
 
+Turn on "Start with Windows" in the settings of the office, at "Office", to keep your timers after a restart of the computer. The office then starts without a window when you sign in. Without a timer, it stops again after about a minute.
+
 After an update, start `office.exe` as usual. The new version takes the place of the older one. If agents still work or wait for your answer, it asks you first.
 
 ## The Overview
@@ -40,7 +42,7 @@ The chat works only with your agents. It has no files, no commands and no web, s
 - "Give Robin a timer: each workday at 08:30, look at the open issues."
 - "Set up an agent for documentation, on Claude Haiku."
 
-Choose its name and its model in "Settings". The chat runs on Claude, on OpenAI or on a local model. A click on the logo in the text box also opens the settings. The name can't be the name of an agent. If you choose another engine, the chat starts a new conversation. The pencil also starts a new one.
+Choose its name and its model in "Settings". The chat runs on Claude, on OpenAI or on a local model. A click on the logo in the text box also opens the settings. The name can't be the name of an agent. If you choose another engine, the conversation stays, as it does for [an agent](#go-on-with-another-model). The pencil starts a new conversation.
 
 The chat can give a task, read the last answer of an agent, stop an agent, set up an agent, remove an agent, and change these settings: the name, the job description, the engine, the model, the project folder, the permissions, the options and the timer. It can't change a look. When it removes an agent, the conversation goes to the archive and the files in the project folder stay.
 
@@ -113,9 +115,9 @@ If the office can't find Copilot, write its path at "Programs" in the settings o
 
 Choose "OpenAI" at "Model". The office works with Codex, the program of OpenAI. The ChatGPT extension of Visual Studio Code includes Codex, and the office finds it there. If you have no login yet, "Sign in" opens the login of ChatGPT in your browser. The model "Automatic" is the one in your Codex settings.
 
-The conversation goes to OpenAI, and it uses the limits of your ChatGPT plan.
+The conversation goes to OpenAI, and it uses the limits of your ChatGPT plan. The overview shows the limit that is nearest to its end. Move the mouse to it to see your other limits, and when each one starts again. The office asks for the limits every ten minutes while its window is open, because you can also use your plan outside the office. With an API key, there are no limits to show.
 
-The permissions are the same as for the other agents. Codex reads files with commands, so the office itself approves a simple command that only reads files in the project. `Get-Content src/cart.rs` runs at once. A command with a variable, a block or a file outside the project waits for your approval. An agent that only reads files does not get such a command.
+The permissions are the same as for the other agents. Codex reads files with commands, so the office itself approves a simple command that only reads files in the project, or files that you added to a message. `Get-Content src/cart.rs` runs at once. A command with a variable, a block or a file outside the project waits for your approval. An agent that only reads files does not get such a command.
 
 For two things, Codex does not ask the office:
 
@@ -128,9 +130,30 @@ The general chat runs no commands and does no searches, so these two do not appl
 
 If the office can't find Codex, write its path at "Programs" in the settings of the office.
 
+### Go On With Another Model
+
+You can give an agent another model at any time, and the conversation stays. Choose it at "Model" in the agent settings. With your next message, the new model gets:
+
+- your earlier messages with the paths of their files, and the notes that you gave
+- the answers and the pages of the agent
+- the names of the steps, and the files that changed
+- the tasks that are not done yet
+
+It does not get the thoughts and the results of the steps. If the conversation is long, the office leaves out the oldest steps first, and then the oldest messages. A local model uses at most a third of its context window for this.
+
+When an agent reaches the limit of its plan, the error has a button for each other engine that you have, such as "Continue with Claude". A click changes the model, and the new one goes on with your last message.
+
+The office never changes a model by itself, because the conversation then goes to another company. When you change a local agent to such a model, the office asks you first. To keep the old conversation on your computer, start a new one before the change.
+
+Another project folder starts a new conversation.
+
 ### Undo A Task
 
-After a task, the conversation shows how many files changed, with the button "Undo". Click the number to see the names. "Undo" first shows what happens to each file. After an undo, "Redo" makes the changes again, and your next message tells the agent which files went back.
+After a task, the conversation shows how many files changed. Click the number to see the names.
+
+"Look" shows the old and the new lines of these files. You see only what this task changed, also when you or the agent changed the files again later. You can look while the agent works, and the project does not need a repository. The view has the first 100 files. It has no lines of a picture, of another file that is not text, or of a file larger than 1 MB.
+
+"Undo" first shows what happens to each file. After an undo, "Redo" makes the changes again, and your next message tells the agent which files went back.
 
 The office saves the project folder before and after each task, so the first task in a large project waits some seconds. The copies are not in your own repository, and a project without a repository has an undo too. The office needs the program Git for this.
 
@@ -146,7 +169,23 @@ A change that you make during a task counts as a part of that task. The same is 
 
 A project with more than 100,000 files or 1 GB of data has no undo, and the conversation then tells you so. An agent with "Read files" changes nothing, so it has no undo either.
 
-You can undo the last 50 tasks of a conversation. A new conversation removes the copies.
+You can look at the last 50 tasks of a conversation, and undo them. A new conversation removes the copies.
+
+### Pictures And Files In A Message
+
+Click the plus next to the text box to add pictures and files. You can also paste a screenshot, or drop files on the window. A message can have 10 files. A file can have 20 MB, and all files of a message 40 MB together.
+
+What the agent gets depends on the file:
+
+- The model sees a picture directly. If a picture is larger than 2000 pixels or 3.5 MB, the window makes it smaller first.
+- A text of at most 20,000 characters goes into the message.
+- For a longer text and for each other file, such as a PDF, the agent gets the path. It can read these files without a question, although they are outside the project.
+
+A local model can only read text files. It sees pictures only if the model can do that, such as Qwen 4. If it can't, the window tells you before you send the message.
+
+Click a picture in the conversation to see it in its full size. The files go to the company of the model, the same as your text. When you start a new conversation or remove the agent, the office deletes its copies.
+
+The general chat can't get files.
 
 ### Files And Links
 
@@ -156,11 +195,19 @@ A file name with dots under it is a file that the office found. The name can hav
 
 ### Pages
 
-An agent can answer with a page in the style of the office, with a pixel world at the top, pictures, charts, steps and tabs. Claude, the local models and the general chat can all do this, without a setting. They make a page for something that you read or look at, and use normal text for a short answer. You can also ask for one: "Read this web page and give it to me as a document."
+An agent answers with text. If you understand something better when you see it or try it, the agent can make a page and put it in its answer. It decides this itself, and you can also ask for it: "Show me two versions of this button."
 
-The page is in the conversation. The buttons above it open it in a large view, or save it as an HTML file that also works without the office. The general chat shows a button that opens the page.
+There is no template. The agent writes the HTML, the styles and the scripts, so a page can be a drawing, an animation, a form, a chart or a small game. The office only gives it the colors and fonts of your theme. All agents and the general chat can make pages.
 
-A page can have scripts, for example for a filter or a calculator. It runs in a closed frame: it can't read the office, your files or other pages, and it has no internet. So pictures from a website do not show. A link opens in your browser after you click it. If a script makes the address of a link, you see the address first.
+- **Pictures:** The agent can show a picture of the project, or one that you added to a message.
+- **HTML files:** The agent can show an HTML file of the project itself, the same as in a browser.
+- **Forms:** When you click the button of a form, your answers go to the text box. The agent gets them when you press Enter.
+
+The buttons below a page save it as an HTML file that also works without the office, or open it in a large view. The general chat shows a button that opens the page.
+
+A page runs in a closed frame. It can't read the office, your files or other pages, and it has no internet. So a picture from a website does not show. A link opens in your browser after you click it. If a script makes the address of a link, you see the address first.
+
+A picture or an HTML file must be in the project folder. An agent with "Approve everything" can also show one from another folder. The page has a copy, so it stays the same when the file changes.
 
 The agents read their instructions for pages in [src/page.md](src/page.md). Change that file and build again if you want other pages.
 
@@ -246,7 +293,7 @@ The agent must be able to finish without you. With "Read files, and ask before e
 
 If the last timer task is not ready at the next moment, the agent skips that moment. If you gave the agent other work, the timer task comes after it.
 
-The office must run for the timers. It stays open in the background after you close the window, and "Close the office" in the settings stops it. If a moment passes while the office is closed or the computer sleeps, the agent does the task once when the office runs again. After a restart of the computer, start `office.exe` yourself.
+The office must run for the timers. It stays open in the background after you close the window, and "Close the office" in the settings stops it. If a moment passes while the office is closed or the computer sleeps, the agent does the task once when the office runs again. With "Start with Windows" in the settings of the office, the office starts when you sign in. The first timer task then comes after 30 seconds, because the network and Ollama also need time to start. Without that setting, start `office.exe` yourself after a restart.
 
 ## Notes Between Agents
 
@@ -293,10 +340,13 @@ All data is in `C:\Users\<you>\.office`:
 | `search.ps1`  | your search hook                                 |
 | `desks`       | the current conversations                        |
 | `pages`       | the pages that agents made                       |
+| `files`       | the files that you added to a message            |
 | `general`     | an empty folder in which the general chat runs   |
 | `archive`     | old conversations, and those of removed agents   |
 | `undo`        | the copies of your projects for the undo         |
 | `projects`    | the folders that the office made                 |
+
+The choice "Start with Windows" is in the registry of Windows, in the list of programs that start when you sign in.
 
 Access tokens are not in these files. They are in the Credential Manager of Windows, with names that start with `TheOffice:`. "Disconnect" removes the token there.
 
@@ -308,7 +358,7 @@ The server accepts connections from this computer only, and refuses requests fro
 office.exe --home D:\other-office --port 4600 --no-window
 ```
 
-`--home` opens another office with its own agents. `--no-window` starts only the server, and the server then runs until you stop it.
+`--home` opens another office with its own agents. `--background` starts the office without a window, and Windows uses it for "Start with Windows". `--no-window` starts only the server, and the server then runs until you stop it.
 
 ## Build
 
@@ -336,24 +386,31 @@ The folders in `vendor` let the GNU version of Rust build this without Visual St
 | [src/web.rs](src/web.rs)         | the pages and searches of a local agent                 |
 | [src/git.rs](src/git.rs)         | the branches, changes and commits of a project          |
 | [src/undo.rs](src/undo.rs)       | the copies of a project, and the undo of a task         |
+| [src/added.rs](src/added.rs)     | the files that you added to a message                   |
 | [src/hosts.rs](src/hosts.rs)     | the pipelines of GitLab, Azure DevOps and GitHub        |
 | [src/accounts.rs](src/accounts.rs) | your logins on those servers                          |
 | [src/files.rs](src/files.rs)     | the folder window, and files in Explorer                |
+| [src/retell.rs](src/retell.rs)   | the earlier conversation, for another model             |
 | [src/pages.rs](src/pages.rs)     | the pages that agents make, and the rules of their frame |
 | [src/page.md](src/page.md)       | what the agents read about pages                        |
+| [src/embed.rs](src/embed.rs)     | the pictures and other files of the project in a page   |
 | [src/lead.rs](src/lead.rs)       | the general chat: its instructions and its tools        |
 | [src/timer.rs](src/timer.rs)     | the timers                                              |
 | [src/notify.rs](src/notify.rs)   | the notifications: when they come and what they say     |
 | [src/toast.rs](src/toast.rs)     | the calls to Windows for the notifications              |
+| [src/startup.rs](src/startup.rs) | the start of the office with Windows                    |
+| [src/registry.rs](src/registry.rs) | small values in the registry of Windows               |
 | [src/api.rs](src/api.rs)         | the web server, and the tools of the office for Claude  |
 | [web/app.js](web/app.js)         | the overview and the conversations                      |
 | [web/settings.js](web/settings.js) | the settings of an agent and of the office            |
 | [web/git.js](web/git.js)         | the channel "git", and the accounts                     |
+| [web/look.js](web/look.js)       | the lines that a task changed                           |
+| [web/added.js](web/added.js)     | the files that you add to a message                     |
 | [web/places.js](web/places.js)   | the files that you open with Ctrl and a click           |
 | [web/base.js](web/base.js)       | what the other files of the interface share             |
-| [web/page.js](web/page.js)       | the pictures, charts and tabs of the pages              |
-| [web/page.css](web/page.css)     | the style of the pages                                  |
+| [web/page.js](web/page.js)       | the pictures, links and forms of the pages              |
+| [web/page.css](web/page.css)     | the colors and fonts of the pages                       |
 | [web/worlds.js](web/worlds.js)   | the pixel worlds, and the words that choose one         |
 | [web/people.js](web/people.js)   | the pixel agents and their icons                        |
-| [web/pictures.js](web/pictures.js) | the small pixel pictures in the settings and the pages |
+| [web/pictures.js](web/pictures.js) | the small pixel pictures in the settings             |
 | [web/logos.js](web/logos.js)     | the logos of the models, and the names that choose one  |

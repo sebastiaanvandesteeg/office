@@ -3,19 +3,28 @@
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 
+use crate::added::Message;
 use crate::desk::{Access, Answer, Body, Setup, describe, preview};
 use crate::office::{Office, Seat, Shared};
 use crate::tools::Internet;
-use crate::{git, lead, pages, tools, web};
+use crate::{added, git, lead, pages, tools, web};
 
 const MAX_STEPS: usize = 40;
 /// Code has about three characters per token. A low guess keeps us inside the window.
 const CHARS_PER_TOKEN: usize = 3;
+/// About the room that a picture takes in the window, in characters.
+const PICTURE: usize = 1500 * CHARS_PER_TOKEN;
 /// Room for the tool list and the answer.
 const RESERVED_TOKENS: usize = 4096;
 
+/// The room for the conversation in a context window of this size, in characters.
+pub fn room(context: u32) -> usize {
+    (context as usize).saturating_sub(RESERVED_TOKENS).max(2048) * CHARS_PER_TOKEN
+}
+
 /// One message from you, until the model has nothing more to do.
-pub async fn turn(office: Shared, id: String, turn: u64, text: String) {
+pub async fn turn(office: Shared, id: String, turn: u64, message: Message) {
+    let Message { text, files } = message;
     office.with(&id, |s| {
         // This is in your message, because a model repeats what it thinks it said itself.
         let text = if std::mem::take(&mut s.was_stopped) {
@@ -23,7 +32,12 @@ pub async fn turn(office: Shared, id: String, turn: u64, text: String) {
         } else {
             text
         };
-        s.history.push(json!({"role": "user", "content": text}));
+        let mut message = json!({"role": "user", "content": text});
+        if !files.is_empty() {
+            // Only the paths, because the office saves the history after each step.
+            message["pictures"] = files.iter().map(|file| json!(file.path)).collect();
+        }
+        s.history.push(message);
     });
     if let Err(problem) = work(&office, &id).await {
         office.with(&id, |s| s.push(Body::Error { text: problem }));
@@ -65,14 +79,25 @@ async fn work(office: &Shared, id: &str) -> Result<(), String> {
             "name": pages::TOOL, "description": pages::about(), "parameters": pages::input(),
         }}));
     }
-    let limit = (setup.context as usize).saturating_sub(RESERVED_TOKENS).max(2048) * CHARS_PER_TOKEN;
+    let limit = room(setup.context);
+    let (some, new) = office
+        .with(id, |s| {
+            let has = |message: &Value| message["pictures"].is_array();
+            (s.history.iter().any(has), s.history.last().is_some_and(has))
+        })
+        .unwrap_or_default();
+    let sees = some && can(office, &settings.ollama_url, &setup.model, "vision").await;
+    if new && !sees {
+        let text = format!("{} can't see pictures, so it only knows their names.", setup.model);
+        office.with(id, |s| s.push(Body::Info { text }));
+    }
 
     let ready = is_loaded(office, &settings.ollama_url, &setup.model).await;
     if ready == Some(false) {
         office.with(id, |s| s.doing("Loads the model"));
     }
     for _ in 0..MAX_STEPS {
-        let messages = office
+        let mut messages = office
             .with(id, |s| {
                 if fit(&mut s.history, limit.saturating_sub(system.len())) {
                     s.push(Body::Info {
@@ -86,6 +111,7 @@ async fn work(office: &Shared, id: &str) -> Result<(), String> {
                 messages
             })
             .unwrap_or_default();
+        messages.iter_mut().for_each(|message| show_pictures(message, sees));
         let mut body = json!({
             "model": setup.model,
             "messages": messages,
@@ -95,7 +121,7 @@ async fn work(office: &Shared, id: &str) -> Result<(), String> {
             "options": {"num_ctx": setup.context},
         });
         // Ollama refuses this field for a model that can't think.
-        if can_think(office, &settings.ollama_url, &setup.model).await {
+        if can(office, &settings.ollama_url, &setup.model, "thinking").await {
             body["think"] = json!(setup.thinking);
         }
         let reply = chat(office, id, &settings.ollama_url, &body).await?;
@@ -335,7 +361,7 @@ async fn use_tool(office: &Shared, id: &str, setup: &Setup, tool: &str, input: &
             true => Err("You can only read.".into()),
             false => git::use_tool(office, id, tool, input).await,
         },
-        _ => tools::run(tool, input, &setup.folder).await,
+        _ => tools::run(tool, input, &setup.folder, added::folder(&office.home, id)).await,
     };
     let good = result.is_ok();
     let text = result.unwrap_or_else(|problem| format!("Error: {problem}"));
@@ -385,7 +411,8 @@ fn needs_approval(office: &Office, id: &str, setup: &Setup, tool: &str, input: &
 /// oldest. It makes more room than necessary, because each cut makes Ollama read everything again.
 fn fit(history: &mut Vec<Value>, limit: usize) -> bool {
     const GONE: &str = "[removed to save space, use the tool again if you need this]";
-    let size = |m: &Value| m.to_string().len();
+    let size =
+        |m: &Value| m.to_string().len() + m["pictures"].as_array().map_or(0, |list| list.len() * PICTURE);
     let mut total: usize = history.iter().map(size).sum();
     if total <= limit {
         return false;
@@ -427,9 +454,26 @@ async fn is_loaded(office: &Office, url: &str, model: &str) -> Option<bool> {
     Some(running["models"].as_array()?.iter().any(|m| m["name"] == model))
 }
 
-async fn can_think(office: &Office, url: &str, model: &str) -> bool {
+async fn can(office: &Office, url: &str, model: &str, what: &str) -> bool {
     let found = models(office, url).await.unwrap_or_default();
-    found.iter().any(|m| m["name"] == model && m["thinking"] == true)
+    found.iter().any(|m| m["name"] == model && m[what] == true)
+}
+
+/// Puts the pictures themselves in a message, in place of their paths.
+fn show_pictures(message: &mut Value, sees: bool) {
+    let Some(paths) = message.as_object_mut().and_then(|message| message.remove("pictures")) else { return };
+    let paths = paths.as_array().cloned().unwrap_or_default();
+    let text = message["content"].as_str().unwrap_or("");
+    let about = if sees {
+        "You see the pictures in this message, so do not open or search for their files."
+    } else {
+        "You can't see pictures. Tell me that when I ask about one."
+    };
+    message["content"] = json!(format!("{text}\n\n({about})"));
+    if sees {
+        let pictures = paths.iter().filter_map(|path| Some(added::for_model(path.as_str()?)?.1));
+        message["images"] = pictures.collect();
+    }
 }
 
 /// The models that Ollama has, without the ones that can't chat.
@@ -450,6 +494,7 @@ pub async fn models(office: &Office, url: &str) -> Result<Vec<Value>, String> {
                 "context": m["details"]["context_length"],
                 "tools": m["capabilities"].is_null() || has(m, "tools"),
                 "thinking": has(m, "thinking"),
+                "vision": m["capabilities"].is_null() || has(m, "vision"),
             })
         })
         .collect())
@@ -469,6 +514,30 @@ mod tests {
         assert_eq!(loose_thought("I do this first.</think>\n\nDone"), pair("I do this first.", "Done"));
         assert_eq!(loose_thought("Halfway </thi"), None);
         assert_eq!(loose_thought("The marks are <think> and </think>."), None);
+    }
+
+    #[test]
+    fn a_picture_goes_only_to_a_model_that_can_see() {
+        let path = std::env::temp_dir().join(format!("office-picture-{}.png", crate::office::random_id()));
+        std::fs::write(&path, b"\x89PNG\r\n\x1a\n").unwrap();
+        let message = json!({"role": "user", "content": "Look", "pictures": [path, "gone.png"]});
+        let shown = |sees| {
+            let mut message = message.clone();
+            show_pictures(&mut message, sees);
+            message
+        };
+        let seen = shown(true);
+        assert_eq!(seen["images"], json!(["iVBORw0KGgo="]));
+        assert!(
+            seen["pictures"].is_null() && seen["content"].as_str().unwrap().contains("You see the pictures")
+        );
+        let blind = shown(false);
+        assert!(blind["images"].is_null() && blind["pictures"].is_null());
+        assert!(blind["content"].as_str().unwrap().contains("can't see pictures"));
+        std::fs::remove_file(path).unwrap();
+        // A picture takes room in the window, although its path is short.
+        let mut history = vec![message.clone(), message, json!({"role": "user", "content": "Now"})];
+        assert!(fit(&mut history, PICTURE * 3) && history.len() == 2);
     }
 
     #[test]

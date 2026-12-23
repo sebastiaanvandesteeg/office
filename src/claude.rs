@@ -15,10 +15,11 @@ use tokio::process::{Child, ChildStdout, Command};
 use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
 
+use crate::added::Message;
 use crate::desk::{Access, Answer, Body, Desk, describe, preview};
 use crate::office::{Office, Seat, Settings, Shared};
 use crate::tools::{KillTree, find_program, hide_window};
-use crate::{git, lead, pages, undo};
+use crate::{added, git, lead, pages, undo};
 
 /// How long Claude Code gets to stop by itself.
 const STOP_TIME: Duration = Duration::from_secs(6);
@@ -59,14 +60,16 @@ impl Process {
 }
 
 /// Sends a message, and starts Claude Code first if it does not run.
-pub fn send(office: &Shared, id: &str, text: &str) -> Result<(), String> {
+pub fn send(office: &Shared, id: &str, message: &Message) -> Result<(), String> {
     if office.with(id, |s| s.claude.is_none()).unwrap_or(false) {
         start(office, id)?;
     }
-    let message = json!({
-        "type": "user",
-        "message": {"role": "user", "content": [{"type": "text", "text": text}]},
-    });
+    let mut content = added::parts(
+        &message.files,
+        |kind, data| json!({"type": "image", "source": {"type": "base64", "media_type": kind, "data": data}}),
+    );
+    content.push(json!({"type": "text", "text": message.text}));
+    let message = json!({"type": "user", "message": {"role": "user", "content": content}});
     office.with(id, |s| s.claude.as_ref().map(|c| c.write(&message)));
     Ok(())
 }
@@ -82,6 +85,12 @@ fn start(office: &Shared, id: &str) -> Result<(), String> {
 
     let mut command = std::process::Command::new(find(&settings)?);
     command.args(arguments(&desk, office.port, &secret, !colleagues.is_empty(), repo.as_ref()));
+    if !desk.setup.lead {
+        // Claude can read the files that you add to a message.
+        let files = added::folder(&office.home, id);
+        let _ = std::fs::create_dir_all(&files);
+        command.arg("--add-dir").arg(files);
+    }
     command.current_dir(&desk.setup.folder);
     // The office can itself run in a Claude Code session. The desk is not part of that session.
     for (name, _) in std::env::vars() {
@@ -118,11 +127,17 @@ fn start(office: &Shared, id: &str) -> Result<(), String> {
         kill: process.kill.clone(),
         say: None,
         think: None,
+        limit: false,
         stopping: None,
     };
     office.with(id, |s| s.claude = Some(process));
     tokio::spawn(desk.listen(child, stdout));
     Ok(())
+}
+
+/// If this computer has Claude Code.
+pub fn is_here(settings: &Settings) -> bool {
+    find(settings).is_ok()
 }
 
 fn find(settings: &Settings) -> Result<PathBuf, String> {
@@ -228,6 +243,8 @@ struct Listener {
     /// The items that get the streamed text.
     say: Option<u64>,
     think: Option<u64>,
+    /// The last error was about the limit of your plan.
+    limit: bool,
     /// You pressed Stop. At this time we end the process.
     stopping: Option<Instant>,
 }
@@ -329,6 +346,10 @@ impl Listener {
                 self.with(|s| s.doing("Tidies its memory"));
             }
             "stream_event" if !helper => self.stream(&message["event"]),
+            // Claude Code writes an error as an answer too. The result has the same text.
+            "assistant" if !message["error"].is_null() => {
+                self.limit = matches!(message["error"].as_str(), Some("rate_limit" | "billing_error"));
+            }
             "assistant" => self.assistant(&message["message"], helper),
             "user" if !helper => {
                 for part in message["message"]["content"].as_array().into_iter().flatten() {
@@ -504,6 +525,7 @@ impl Listener {
 
     fn result(&mut self, message: &Value) {
         let stopped = self.stopping.take().is_some();
+        let limit = std::mem::take(&mut self.limit);
         let turn = self.with(|s| {
             let mut lost = false;
             if stopped {
@@ -518,7 +540,7 @@ impl Listener {
                 if lost {
                     forget(s);
                 } else {
-                    s.push(Body::Error { text });
+                    s.push(if limit { Body::Limit { text } } else { Body::Error { text } });
                 }
             }
             (s.turn, lost)

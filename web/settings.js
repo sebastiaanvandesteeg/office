@@ -158,6 +158,7 @@ function loginBox(engine, change) {
 // An agent
 
 const WORDS = { short: 'Short', side: 'Swept', curly: 'Curly', long: 'Long', bun: 'Bun', cap: 'Cap', bald: 'None', plant: 'Plant', mug: 'Mug', books: 'Books', duck: 'Rubber duck', lamp: 'Lamp', none: 'Nothing' };
+const KNOWS = 'The new model also gets the conversation until now, with your next message.';
 const RIGHTS = {
   read: ['eye', 'Read files', 'No changes and no commands.'],
   ask: ['hand', 'Read files, and ask before each change', 'You approve each change and each command.'],
@@ -166,7 +167,7 @@ const RIGHTS = {
 };
 
 /** The form with the settings of an agent. "more" is for parts that only an agent in the office has. */
-export function deskForm(desk, { save, label, start, more = [], changed = () => {} }) {
+export function deskForm(desk, { save, label, start, more = [], changed = () => {}, hasTalk = () => false }) {
   const { look } = desk;
   const timer = desk.timer ?? { on: false, task: '', when: { kind: 'days', times: ['08:00'] } };
   const minutes = timer.when.minutes ?? 60;
@@ -227,7 +228,7 @@ export function deskForm(desk, { save, label, start, more = [], changed = () => 
         <div class="every" data-kind="every"><span>Every</span><input name="count" type="number" min="1" value="${minutes / unit}" aria-label="Number">
           <select name="unit" aria-label="Unit">${[[1, 'minutes'], [60, 'hours'], [1440, 'days']].map(([size, text]) => `<option value="${size}" ${size === unit ? 'selected' : ''}>${text}</option>`).join('')}</select></div>
         ${warning('This agent can ask you a question during the task. The task then waits until you answer.', 'data-asks hidden')}
-        <small>With a timer on, the office stays open in the background after you close the window. If you close the office itself or turn the computer off, the agent does a missed task once when the office opens again.</small></div>` },
+        <small>With a timer on, the office stays open in the background after you close the window. If you close the office itself or turn the computer off, the agent does a missed task once when the office opens again. "Start with Windows" in the settings of the office does that for you when you sign in.</small></div>` },
     ...more,
   ];
   let account = desk.account ?? '';
@@ -265,7 +266,11 @@ export function deskForm(desk, { save, label, start, more = [], changed = () => 
     settle();
   };
   const aboutModel = () => {
-    $('[data-about=model]', form).textContent = form.engine.value === 'ollama' ? problemOf(form.model?.value, 'use tools') : `The conversation goes to ${companyOf(form.engine.value)}.`;
+    const engine = form.engine.value;
+    $('[data-about=model]', form).textContent = [
+      engine === 'ollama' ? problemOf(form.model?.value, 'use tools') : `The conversation goes to ${companyOf(engine)}.`,
+      engine !== desk.engine && hasTalk() ? KNOWS : '',
+    ].filter(Boolean).join(' ');
   };
 
   // Project
@@ -465,6 +470,7 @@ export function drawSetup(id, body, { hasTalk, talk, changed }) {
   const form = deskForm(desk, {
     label: 'Save',
     start,
+    hasTalk,
     changed: (dirty) => {
       if (dirty === wasDirty) return;
       wasDirty = dirty;
@@ -472,8 +478,10 @@ export function drawSetup(id, body, { hasTalk, talk, changed }) {
     },
     save: async (setup) => {
       const now = deskOf(id);
-      const moves = setup.engine !== now.engine || (setup.folder && setup.folder !== now.folder);
-      if (moves && hasTalk() && !await confirmed('Start a new conversation?', 'Another folder or engine needs a new conversation. The old one goes to the archive.', 'Save and start a new one')) return false;
+      const moves = setup.folder && setup.folder !== now.folder;
+      if (moves && hasTalk() && !await confirmed('Start a new conversation?', 'Another folder needs a new conversation. The old one goes to the archive.', 'Save and start a new one')) return false;
+      const company = now.engine === 'ollama' && companyOf(setup.engine);
+      if (!moves && company && hasTalk() && !await confirmed(`Give this conversation to ${company}?`, `It stayed on this computer until now. With your next message, it goes to ${company}. To keep it here, start a new conversation first.`, 'Save')) return false;
       await api(`/api/desks/${id}`, setup);
       toast('Saved.');
       return true;
@@ -523,8 +531,10 @@ export function officeForm({ light, hasTalk, start }) {
   const form = make('<form></form>');
   const now = (name) => form[name]?.value ?? '';
   const menu = withMenu(form, [
-    { id: 'office', group: 'Office', name: 'Office', picture: 'house', about: 'The name, and the button that closes the office.', now: () => now('officeName'), fields: `
+    { id: 'office', group: 'Office', name: 'Office', picture: 'house', about: 'The name, and when the office starts and stops.', now: () => [now('officeName'), form.startup.checked && 'starts with Windows'].filter(Boolean).join(', '), fields: `
       <label class="field"><span>Name above the overview</span><input name="officeName" value="${escape(settings.officeName)}" maxlength="40"></label>
+      <div class="field">${check('startup', 'Start with Windows', 'The office starts without a window when you sign in, and your timers continue. Without a timer, it stops again.', false, icon('bolt'))}
+      <div data-about="startup"></div></div>
       ${action('close', 'Close the office', 'The work of all agents stops. The timers wait until you open the office again.', '<button type="button" class="button bad" data-do="quit">Close the office</button>')}` },
     { id: 'colors', name: 'Appearance', picture: 'sun', about: 'The theme and the colors.', now: () => THEMES.find(([id]) => id === now('theme'))?.[1], fields: `
       <fieldset class="field"><legend>Theme</legend><div class="themes">${THEMES.map(([id, label, look]) => `<label><input type="radio" name="theme" value="${id}" ${id === theme ? 'checked' : ''}><i style="background:linear-gradient(90deg, ${look})"></i>${label}</label>`).join('')}</div></fieldset>
@@ -559,7 +569,7 @@ export function officeForm({ light, hasTalk, start }) {
   const row = $('.save-bar .row', form);
   row.innerHTML = '<button class="button main">Save</button><button type="button" class="button" data-do="close">Cancel</button>';
   const read = () => {
-    const { ['provider-choice']: _, ['login-choice']: __, ...values } = Object.fromEntries(new FormData(form));
+    const { ['provider-choice']: _, ['login-choice']: __, startup: ___, ...values } = Object.fromEntries(new FormData(form));
     return { ...settings, ...values, generalModel: now('generalModel'), notifyQuestions: form.notifyQuestions.checked, notifyReady: form.notifyReady.checked };
   };
 
@@ -567,7 +577,7 @@ export function officeForm({ light, hasTalk, start }) {
     const engine = now('generalEngine');
     $('[data-about=general]', form).textContent = [
       engine === 'ollama' ? problemOf(now('generalModel'), 'work with the agents') : `The conversation goes to ${companyOf(engine)}, with the names, job descriptions, folders and timers of your agents.`,
-      engine !== settings.generalEngine && hasTalk() ? 'This change starts a new conversation. The old one goes to the archive.' : '',
+      engine !== settings.generalEngine && hasTalk() ? KNOWS : '',
     ].filter(Boolean).join(' ');
   };
   const general = loginBox('openai', () => { if (now('generalEngine') === 'openai') drawModels(); });
@@ -616,6 +626,21 @@ export function officeForm({ light, hasTalk, start }) {
   };
   form.addEventListener('part', openPart);
 
+  // Windows keeps this choice, so it is not one of the settings.
+  let startup = null;
+  form.startup.disabled = true;
+  const drawStartup = () => {
+    $('[data-about=startup]', form).innerHTML = startup?.blocked && form.startup.checked
+      ? warning('You turned the office off in Windows. Open the settings of Windows, go to Apps, Startup, and turn it on there.') : '';
+    menu.draw();
+  };
+  attempt(async () => {
+    startup = await api('/api/startup', null, 'GET');
+    form.startup.checked = startup.on;
+    form.startup.disabled = false;
+    drawStartup();
+  });
+
   aboutSearch();
   drawModels();
   drawAccounts();
@@ -628,6 +653,7 @@ export function officeForm({ light, hasTalk, start }) {
     if (event.target.name === 'generalEngine') drawModels();
     if (event.target.name === 'generalModel') aboutGeneral();
     if (event.target.name === 'search') aboutSearch();
+    if (event.target.name === 'startup') drawStartup();
     office.settings = read();
     light();
     menu.draw();
@@ -641,6 +667,7 @@ export function officeForm({ light, hasTalk, start }) {
     event.preventDefault();
     if (!menu.isRight()) return;
     try {
+      if (startup && startup.on !== form.startup.checked) startup = await api('/api/startup', { on: form.startup.checked });
       await api('/api/settings', read());
       saved = true;
       $('#dialog').close();

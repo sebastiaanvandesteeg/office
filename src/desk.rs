@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::added::Added;
 use crate::timer::Timer;
 use crate::undo::News;
 
@@ -22,6 +23,16 @@ impl Engine {
     /// The conversation stays on this computer.
     pub fn is_local(self) -> bool {
         self == Self::Ollama
+    }
+
+    /// The name in a sentence. A local model has only its own name.
+    pub fn name(self) -> Option<&'static str> {
+        match self {
+            Self::Claude => Some("Claude"),
+            Self::Copilot => Some("GitHub Copilot"),
+            Self::OpenAi => Some("OpenAI"),
+            Self::Ollama => None,
+        }
     }
 
     /// The company that gets the conversation.
@@ -166,6 +177,8 @@ pub struct Desk {
     pub stale_prompt: bool,
     /// The next moment of the timer. After a restart, a moment in the past starts the task once.
     pub next: Option<u64>,
+    /// The entry where this model went on with the conversation of another one. See retell.rs.
+    pub took_over: Option<u64>,
     /// Files that you put back. The next message tells the agent.
     pub news: Vec<News>,
 }
@@ -211,6 +224,8 @@ pub enum Body {
         from: Option<String>,
         #[serde(default)]
         origin: Origin,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<Added>,
     },
     Say {
         text: String,
@@ -246,10 +261,20 @@ pub enum Body {
         files: Vec<Changed>,
         state: Undo,
     },
+    /// Another engine goes on from here. The engine and the model are those of the part before it.
+    Switch {
+        engine: Engine,
+        model: String,
+        text: String,
+    },
     Info {
         text: String,
     },
     Error {
+        text: String,
+    },
+    /// The plan of this engine has no more use now. Another model can go on.
+    Limit {
         text: String,
     },
 }

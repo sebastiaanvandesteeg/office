@@ -5,6 +5,8 @@
 
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 
 use crate::hosts::{Place, Problem, Provider, Server, root};
@@ -171,22 +173,9 @@ pub async fn key(office: &Office, account: &Account, again: bool) -> Result<Stri
 fn header(provider: Provider, password: &str) -> String {
     // Azure DevOps has two kinds: the login of a person, which starts like this, and a token that you made.
     if provider == Provider::Azure && !password.starts_with("eyJ") {
-        return format!("Basic {}", base64(format!(":{password}").as_bytes()));
+        return format!("Basic {}", STANDARD.encode(format!(":{password}")));
     }
     format!("Bearer {password}")
-}
-
-fn base64(bytes: &[u8]) -> String {
-    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::new();
-    for part in bytes.chunks(3) {
-        let number = part.iter().fold(0u32, |n, byte| n << 8 | u32::from(*byte)) << (8 * (3 - part.len()));
-        for place in 0..4 {
-            let letter = LETTERS[(number >> (18 - 6 * place) & 63) as usize] as char;
-            out.push(if place <= part.len() { letter } else { '=' });
-        }
-    }
-    out
 }
 
 /// Asks Git for the login. `ask`: Git can open a window or a page in which you sign in.
@@ -319,10 +308,6 @@ mod tests {
         assert_eq!(header(Provider::Azure, "abc"), "Basic OmFiYw==");
         assert_eq!(header(Provider::Azure, "eyJx"), "Bearer eyJx");
         assert_eq!(header(Provider::Gitlab, "abc"), "Bearer abc");
-        assert_eq!(
-            (base64(b"a"), base64(b"ab"), base64(b"abc")),
-            ("YQ==".into(), "YWI=".into(), "YWJj".into())
-        );
     }
 
     #[cfg(windows)]

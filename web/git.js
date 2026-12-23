@@ -2,6 +2,7 @@
 
 import { $, $$, MARCH, api, attempt, count, deskOf, make, office, problemText, toast, when } from './base.js';
 import { icon } from './icons.js';
+import { changedLines } from './look.js';
 import { logoOf } from './logos.js';
 import { escape } from './text.js';
 
@@ -195,7 +196,7 @@ function fill(id, page, talk) {
   const list = $('[data-part=changes]', page);
   const open = new Set($$('details[open]', list).map((node) => node.dataset.path));
   list.replaceChildren(...changes.map((change) => {
-    const node = make(`<details data-path="${escape(change.path)}"><summary><span class="kind ${change.kind}">${change.kind}</span><span data-file="${escape(`${data.root}/${change.path}`)}">${escape(change.path)}</span></summary><pre class="change"></pre></details>`);
+    const node = make(`<details data-path="${escape(change.path)}"><summary><span class="kind ${change.kind}">${change.kind}</span><span data-file="${escape(`${data.root}/${change.path}`)}">${escape(change.path)}</span></summary><pre class="change numbers"></pre></details>`);
     node.ontoggle = () => { if (node.open) showDiff(id, node); };
     node.open = open.has(change.path);
     return node;
@@ -310,6 +311,5 @@ async function showDiff(id, node) {
   // The name of the file is above it already.
   const lines = text.split('\n');
   const start = lines.findIndex((line) => line.startsWith('@@'));
-  box.innerHTML = lines.slice(Math.max(0, start)).filter((line, at, all) => line || at < all.length - 1)
-    .map((line) => `<i class="${{ '+': 'new', '-': 'old', '@': 'place' }[line[0]] ?? ''}">${escape(line) || ' '}</i>`).join('');
+  box.innerHTML = changedLines(lines.slice(Math.max(0, start)).join('\n'));
 }

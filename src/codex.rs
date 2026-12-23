@@ -10,17 +10,19 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdout, Command};
 use tokio::sync::{Mutex, Notify, mpsc};
 use tokio::time::Instant;
 
+use crate::added::Message;
 use crate::copilot::{AUTO, FREE, Model, Process, State, about, connect, introduce, problem_of};
 use crate::desk::{Access, Answer, Body, Desk, cut, describe, preview};
-use crate::office::{Office, Seat, Shared};
+use crate::office::{Office, Seat, Shared, now};
 use crate::tools::{KillTree, find_program, hide_window, in_project};
-use crate::{git, lead, pages, shell};
+use crate::{added, git, lead, pages, shell};
 
 /// The start of the error when you did not sign in. The interface shows a button next to it.
 pub const NO_LOGIN: &str = "You are not signed in to OpenAI.";
@@ -44,11 +46,11 @@ const LEAD_OFF: [&str; 8] = [
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 /// Sends a message, and starts Codex first if it does not run.
-pub fn send(office: &Shared, id: &str, text: &str) -> Result<(), String> {
+pub fn send(office: &Shared, id: &str, message: Message) -> Result<(), String> {
     if office.with(id, |s| s.codex.is_none()).unwrap_or(false) {
         start(office, id)?;
     }
-    office.with(id, |s| s.codex.as_ref().map(|c| c.send(text)));
+    office.with(id, |s| s.codex.as_ref().map(|c| c.send(message)));
     Ok(())
 }
 
@@ -170,7 +172,7 @@ struct Listener {
     turn: Option<String>,
     ready: bool,
     /// The messages that came before the thread was ready.
-    waiting: VecDeque<String>,
+    waiting: VecDeque<Message>,
     stop: Arc<Notify>,
     kill: Arc<Notify>,
     /// The parts of Codex that stream now, with the items that get the text.
@@ -211,7 +213,7 @@ impl Listener {
         mut self,
         mut child: Child,
         stdout: ChildStdout,
-        mut inbox: mpsc::UnboundedReceiver<String>,
+        mut inbox: mpsc::UnboundedReceiver<Message>,
         alone: Arc<Mutex<()>>,
     ) {
         let tree = KillTree(child.id());
@@ -244,9 +246,9 @@ impl Listener {
                     }
                     _ => break,
                 },
-                text = inbox.recv() => match text {
+                message = inbox.recv() => match message {
                     Some(text) if self.ready => self.prompt(&text),
-                    Some(text) => self.waiting.push_back(text),
+                    Some(message) => self.waiting.push_back(message),
                     // The desk no longer uses this process.
                     None => break,
                 },
@@ -351,12 +353,16 @@ impl Listener {
         text
     }
 
-    fn prompt(&mut self, text: &str) {
+    fn prompt(&mut self, message: &Message) {
+        let text = &message.text;
         // Codex keeps the first description in the thread, so a job that changed goes with the message.
         let stale = self.with(|s| std::mem::take(&mut s.desk.stale_prompt)).unwrap_or(false);
         let text = if stale { introduce(&self.about(), text) } else { text.to_string() };
         self.with(|s| s.doing("Thinks"));
-        let input = json!([{"type": "text", "text": text, "text_elements": []}]);
+        let pictures = message.files.iter().filter(|file| Path::new(&file.path).exists());
+        let mut input: Vec<Value> =
+            pictures.map(|file| json!({"type": "localImage", "path": file.path})).collect();
+        input.push(json!({"type": "text", "text": text, "text_elements": []}));
         self.call(Call::Prompt, "turn/start", &json!({"threadId": self.thread, "input": input}));
     }
 
@@ -364,6 +370,10 @@ impl Listener {
         let params = &message["params"];
         match message["method"].as_str() {
             Some(method) if !message["id"].is_null() => self.question(method, &message["id"], params),
+            // This is about your plan, and not about a thread.
+            Some("account/rateLimits/updated") => {
+                self.office.set_chatgpt(windows_of(&params["rateLimits"]), false);
+            }
             Some(method) => {
                 let item = &params["item"];
                 if let (Some(id), Some("commandExecution" | "fileChange")) =
@@ -421,8 +431,8 @@ impl Listener {
                 });
                 self.office.save();
                 self.ready = true;
-                for text in std::mem::take(&mut self.waiting) {
-                    self.prompt(&text);
+                for message in std::mem::take(&mut self.waiting) {
+                    self.prompt(&message);
                 }
             }
             Call::Load if is_lost(error) => {
@@ -487,7 +497,9 @@ impl Listener {
         } else if info == "unauthorized" || status == Some(json!(401)) {
             self.no_login();
         } else if turn["status"] == "failed" {
-            self.finish(Some(Body::Error { text: problem_of(error) }));
+            let text = problem_of(error);
+            let limit = info.as_str().is_some_and(|info| LIMITS.contains(&info));
+            self.finish(Some(if limit { Body::Limit { text } } else { Body::Error { text } }));
         } else {
             self.finish(None);
         }
@@ -592,7 +604,9 @@ impl Listener {
         }
         let folder = self.desk.setup.folder.clone();
         let (step, tool) = match method {
-            "item/commandExecution/requestApproval" => (command_step(params, &folder), false),
+            "item/commandExecution/requestApproval" => {
+                (command_step(params, &folder, &added::folder(&self.office.home, &self.id)), false)
+            }
             "item/fileChange/requestApproval" => {
                 let change = params["itemId"].as_str().and_then(|id| self.steps.get(id));
                 (change_step(change, params, &folder), false)
@@ -728,7 +742,7 @@ async fn decide(office: &Shared, id: &str, step: Step) -> Answer {
 }
 
 /// The question for a command. "Always" is for exactly the same command in the same folder.
-fn command_step(params: &Value, folder: &str) -> Step {
+fn command_step(params: &Value, folder: &str, added: &Path) -> Step {
     let line = params["command"].as_str().unwrap_or("");
     let place = params["cwd"].as_str().unwrap_or("");
     let script = shell::script(line);
@@ -753,7 +767,7 @@ fn command_step(params: &Value, folder: &str) -> Step {
     Step {
         title,
         show,
-        free: plain && script.is_some_and(|script| shell::only_reads(&script, place, folder)),
+        free: plain && script.is_some_and(|script| shell::only_reads(&script, place, folder, added)),
         edits: false,
         key: plain.then(|| if same { format!("command:{text}") } else { format!("command:{place}:{text}") }),
     }
@@ -989,6 +1003,97 @@ async fn models(office: &Shared) -> Result<Option<Vec<Model>>, String> {
     Ok(Some(shown.map(|m| Model { id: text(&m["model"]), name: text(&m["displayName"]) }).collect()))
 }
 
+/// The errors of Codex when your plan has no more use.
+const LIMITS: [&str; 7] = [
+    "usageLimitExceeded",
+    "sessionBudgetExceeded",
+    "rateLimitExceeded",
+    "apiKeySpendLimitExceeded",
+    "projectSpendLimitExceeded",
+    "organizationSpendLimitExceeded",
+    "gatewaySpendLimitExceeded",
+];
+
+/// How long the limits stay good. You can also use your plan outside the office.
+const LIMITS_STAY: u64 = 10 * 60 * 1000;
+
+/// A limit of your ChatGPT plan. A plan can have more than one, such as one for five hours and one for a week.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Window {
+    /// The part that is used, from 0 to 1.
+    used: f64,
+    minutes: u64,
+    /// The moment at which it starts again.
+    resets: Option<u64>,
+}
+
+#[derive(Default)]
+pub struct Limits {
+    pub windows: Vec<Window>,
+    /// The last moment at which the office asked for them.
+    pub read: u64,
+}
+
+impl Limits {
+    pub fn is_old(&self, now: u64) -> bool {
+        // The server needs a moment before a limit starts again.
+        let again = |window: &Window| window.resets.is_some_and(|at| at > self.read && at + 5000 <= now);
+        now >= self.read + LIMITS_STAY || self.windows.iter().any(again)
+    }
+}
+
+/// Reads the limits from what Codex tells about your plan.
+fn windows_of(plan: &Value) -> Vec<Window> {
+    // Some models have a limit of their own. The one with this name is for all the others.
+    if plan["limitId"].as_str().is_some_and(|id| id != "codex") {
+        return Vec::new();
+    }
+    let window = |window: &Value| {
+        Some(Window {
+            used: window["usedPercent"].as_f64()? / 100.0,
+            minutes: window["windowDurationMins"].as_u64().unwrap_or(0),
+            resets: window["resetsAt"].as_u64().map(|seconds| seconds * 1000),
+        })
+    };
+    [&plan["primary"], &plan["secondary"]].into_iter().filter_map(window).collect()
+}
+
+/// During the work, Codex can leave out a limit that did not change.
+pub fn merge(all: &mut Vec<Window>, news: Vec<Window>, complete: bool) {
+    if complete {
+        all.clear();
+    }
+    for new in news {
+        match all.iter_mut().find(|old| old.minutes == new.minutes) {
+            Some(old) => *old = new,
+            None => all.push(new),
+        }
+    }
+}
+
+/// Asks for the limits of your plan. With an API key there are none.
+async fn limits(office: &Shared) -> Result<Vec<Window>, String> {
+    let mut talk = Talk::open(office).await?;
+    if talk.call("account/read", json!({})).await?["account"]["type"] != "chatgpt" {
+        return Ok(Vec::new());
+    }
+    let answer = talk.call("account/rateLimits/read", json!({"excludeResetCreditDetails": true})).await?;
+    Ok(windows_of(&answer["rateLimits"]))
+}
+
+/// Keeps the limits of your ChatGPT plan up to date while a window is open.
+pub async fn keep_limits(office: Shared) {
+    loop {
+        if office.due_for_limits(now()) {
+            // Without an answer, the old ones stay until the next time.
+            if let Ok(Ok(windows)) = tokio::time::timeout(Duration::from_secs(40), limits(&office)).await {
+                office.set_chatgpt(windows, true);
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+}
+
 /// Opens the login of ChatGPT in your browser, and waits until you are ready.
 pub async fn login(office: &Shared) -> Result<(), String> {
     let mut talk = Talk::open(office).await?;
@@ -1018,6 +1123,28 @@ fn browse(address: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_limits_have_a_name_a_part_and_a_moment() {
+        let window = |used, minutes, resets| Window { used, minutes, resets };
+        let week = json!({"usedPercent": 40, "windowDurationMins": 10080, "resetsAt": 2000});
+        let hours = json!({"usedPercent": 7, "windowDurationMins": 300, "resetsAt": null});
+        let mut all = windows_of(&json!({"limitId": "codex", "primary": hours, "secondary": week}));
+        assert_eq!(all, [window(0.07, 300, None), window(0.4, 10080, Some(2_000_000))]);
+        assert!(windows_of(&json!({"limitId": "other", "primary": week, "secondary": null})).is_empty());
+        assert!(windows_of(&Value::Null).is_empty());
+
+        merge(&mut all, vec![window(0.09, 300, None)], false);
+        assert_eq!(all, [window(0.09, 300, None), window(0.4, 10080, Some(2_000_000))]);
+        merge(&mut all, vec![window(1.0, 10080, Some(2_000_000))], true);
+        assert_eq!(all.len(), 1);
+
+        let limits = Limits { windows: all, read: 1_900_000 };
+        assert!(!limits.is_old(2_004_000) && limits.is_old(2_005_000));
+        // The moment is over, and the answer after it did not change. Wait for the usual time.
+        let limits = Limits { read: 2_005_000, ..limits };
+        assert!(!limits.is_old(2_100_000) && limits.is_old(2_005_000 + LIMITS_STAY));
+    }
 
     #[test]
     fn the_newest_extension_wins() {
@@ -1073,6 +1200,7 @@ mod tests {
             command_step(
                 &json!({"kind": kind, "command": line, "cwd": folder, "commandActions": actions}),
                 &folder,
+                Path::new(""),
             )
         };
         if !root.is_empty() {

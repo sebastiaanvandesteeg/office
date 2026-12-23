@@ -38,8 +38,7 @@ const JOB: &str = "You are the general chat of The Office, a program in which th
     - Remove an agent only when the user asks for that. To give an agent another job, model or folder, use \
     change_agent.\n\
     - Talk with the user about other subjects only as far as they help with the agents.\n\
-    - The chat is narrow. Answer in a few short sentences, in the language of the user, without tables. \
-    For a longer overview, use show_page.";
+    - The chat is narrow. Answer in a few short sentences, in the language of the user, without tables.";
 
 /// What the general chat knows about its own work.
 pub fn job(name: &str) -> String {
@@ -352,8 +351,17 @@ fn warnings(old: Option<&Setup>, new: &Setup) -> Vec<&'static str> {
     if free(new) && !old.is_some_and(free) {
         list.push("This agent then opens web pages without a question to you. A page can contain text that tricks it.");
     }
-    if old.is_some_and(|o| o.engine != new.engine || o.folder != new.folder) {
-        list.push("The agent starts a new conversation. The old one goes to the archive.");
+    match old {
+        Some(o) if o.folder != new.folder => {
+            list.push("The agent starts a new conversation. The old one goes to the archive.");
+        }
+        Some(o) if o.engine != new.engine => list.push(match new.engine {
+            Engine::Claude => "The conversation until now goes to Anthropic.",
+            Engine::Copilot => "The conversation until now goes to GitHub.",
+            Engine::OpenAi => "The conversation until now goes to OpenAI.",
+            Engine::Ollama => "The new model gets the conversation until now.",
+        }),
+        _ => {}
     }
     list
 }
@@ -489,7 +497,7 @@ fn last_talk(home: &Path, items: &[Item]) -> String {
         Body::Page { title, page } => {
             Some(format!("Page for the user, \"{title}\":\n{}", pages::words(home, page)))
         }
-        Body::Error { text } => Some(format!("Error:\n{text}")),
+        Body::Error { text } | Body::Limit { text } => Some(format!("Error:\n{text}")),
         Body::Tool { title, ok, .. } => {
             Some(format!("{title}{}", if *ok == Some(false) { " (failed)" } else { "" }))
         }

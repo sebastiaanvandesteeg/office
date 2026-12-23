@@ -1,12 +1,14 @@
 import {
-  $, $$, ACCESS, DAYS, GENERAL, LOGINS, MARCH, api, attempt, clock, companyOf, confirmed, count, date, deskOf, engineName, folderName, goesOnline, isHex, make,
-  modelName, momentsOf, office, showDialog, signIn, toast, when,
+  $, $$, ACCESS, DAYS, GENERAL, LOGINS, MARCH, api, attempt, clock, companyOf, confirmed, count, date, deskOf, engineName, folderName, goesOnline, isHex, loadLogin,
+  loadModels, make, modelName, models, momentsOf, office, showDialog, signIn, soon, toast, when,
 } from './base.js';
+import { acceptFiles, addedFiles, hasFiles, packed, sent } from './added.js';
 import { drawGit, gitFacts, refreshGit, tileSign } from './git.js';
 import { icon } from './icons.js';
 import { logo, logoOf } from './logos.js';
 import { HAIRS, SHIRTS, SKINS, YOU, face, newShirt, randomLook, shade } from './people.js';
 import { markFiles, reveal } from './places.js';
+import { lookAt } from './look.js';
 import { addDesk, drawSetup, hasUnsaved, officeForm } from './settings.js';
 import { escape, markdown } from './text.js';
 import { showParade, showWorld, worldOf } from './worlds.js';
@@ -70,7 +72,7 @@ source.onmessage = ({ data }) => {
     build = event.build;
     event.desks.forEach(dress);
     const first = !office.general;
-    Object.assign(office, { desks: event.desks, general: event.general, settings: event.settings, accounts: event.accounts, limit: event.limit });
+    Object.assign(office, { desks: event.desks, general: event.general, settings: event.settings, accounts: event.accounts, limit: event.limit, chatgpt: event.chatgpt ?? [] });
     drawOffice();
     drawGeneral();
     if (open.id && !deskOf(open.id)) goHome();
@@ -275,6 +277,14 @@ for (const type of ['mouseleave', 'focusout', 'click']) $('#rail').addEventListe
 // The overview
 
 const meter = (part) => `<span class="meter">${Array.from({ length: 10 }, (_, n) => `<i${n < Math.ceil(part * 10) ? ' class="on"' : ''}></i>`).join('')}</span>`;
+const percent = (part) => `${Math.round(part * 100)}%`;
+
+const limitName = (minutes) => ({ 300: '5-hour limit', 1440: 'daily limit', 10080: 'weekly limit' }[minutes] ?? (minutes >= 28 * 1440 ? 'monthly limit' : 'limit'));
+const limitText = ({ used, minutes, resets }) => `${limitName(minutes)}: ${percent(used)} used${resets > Date.now() ? `, starts again ${soon(resets)}` : ''}`;
+/** The limit of your ChatGPT plan that is nearest to its end. */
+const chatLimit = () => office.chatgpt.toSorted((a, b) => b.used - a.used || b.minutes - a.minutes)[0];
+const usesOpenAI = () => [office.general, ...office.desks].some((desk) => desk?.engine === 'openai');
+
 const agents = (n) => (n === 1 ? '1 agent' : `${n} agents`);
 
 function drawSummary() {
@@ -291,6 +301,8 @@ function drawSummary() {
   if (waiting.length) chips.push('<button class="chip" data-first><i class="dot waiting"></i>Answer the question</button>');
   if (waiting.length && busy.length) chips.push(`<span class="chip"><i class="dot busy"></i>${busy.length} at work</span>`);
   if (office.limit !== null) chips.push(`<span class="chip">${logo({ engine: 'claude' })}Claude limit ${meter(office.limit)} ${Math.round(office.limit * 100)}%</span>`);
+  const chat = usesOpenAI() && chatLimit();
+  if (chat) chips.push(`<span class="chip" title="${escape(office.chatgpt.map((one) => `ChatGPT ${limitText(one)}`).join('\n'))}">${logo({ engine: 'openai' })}ChatGPT limit ${meter(chat.used)} ${percent(chat.used)}</span>`);
   $('#summary').innerHTML = chips.join('');
   const button = $('#summary [data-first]');
   if (button) button.onclick = () => openDesk(first.id);
@@ -570,6 +582,10 @@ const goTo = (tab) => {
   open.tab = tab;
   drawTab();
 };
+const chooseModel = () => {
+  goTo('desk');
+  $('#body form').openPart('model');
+};
 let showPeople = localStorage.getItem('people') !== 'no';
 
 function drawDesk() {
@@ -613,9 +629,15 @@ function drawSide() {
     ${desk.next ? `<div title="${escape(desk.timer.task)}">${icon('timer')}<span>${escape(momentsOf(desk.timer.when))}</span></div>` : ''}`;
   $$('[data-go]', side).forEach((b) => { b.onclick = () => (b.dataset.go === 'git' ? goTo('git') : reveal(desk.id, desk.folder)); });
   $('.engine', side).innerHTML = desk.engine === 'copilot' ? '<b>GitHub Copilot</b>Uses the limits of your GitHub plan.'
-    : desk.engine === 'openai' ? '<b>OpenAI</b>Uses the limits of your ChatGPT plan.' : desk.engine === 'claude'
+    : desk.engine === 'openai' ? chatFacts() : desk.engine === 'claude'
     ? `<b>Claude 5-hour limit <span>${office.limit === null ? '' : `${Math.round(office.limit * 100)}%`}</span></b>${office.limit === null ? 'You see it after the first answer.' : meter(office.limit)}`
     : `<b>Runs on this computer</b>${desk.speed ? `${Math.round(desk.speed)} tokens per second` : goesOnline(desk) ? 'Searches and page addresses go to the internet.' : 'Nothing leaves your computer.'}`;
+}
+
+function chatFacts() {
+  const chat = chatLimit();
+  if (!chat) return '<b>OpenAI</b>Uses the limits of your ChatGPT plan.';
+  return `<b>ChatGPT ${limitName(chat.minutes)} <span>${percent(chat.used)}</span></b>${meter(chat.used)}${chat.resets > Date.now() ? `<small>Starts again ${soon(chat.resets)}</small>` : ''}`;
 }
 
 function drawTop() {
@@ -719,16 +741,24 @@ function drawComposer(talk) {
   if (small) {
     $('[data-do=model]', form).onclick = () => openSettings('general');
     $('[data-do=show]', form).onclick = () => showRecent(true);
-  }
+  } else acceptFiles(form, desk);
   form.onsubmit = (event) => {
     event.preventDefault();
     const text = box.value.trim();
-    if (!text) return;
+    if (form.inert || !text && !hasFiles(desk.id)) return;
     attempt(async () => {
-      await api(`/api/desks/${desk.id}/send`, { text });
-      drafts.delete(desk.id);
-      box.value = '';
-      grow();
+      // Large files take a moment, and a second Enter must not send them again.
+      form.inert = true;
+      try {
+        await api(`/api/desks/${desk.id}/send`, { text, files: small ? [] : await packed(desk.id) });
+        if (!small) sent(desk.id);
+        drafts.delete(desk.id);
+        box.value = '';
+        grow();
+      } finally {
+        form.inert = false;
+        box.focus();
+      }
     });
   };
   $('.stop-work', form).onclick = () => attempt(() => api(`/api/desks/${desk.id}/stop`));
@@ -778,12 +808,14 @@ function drawItem(talk, at) {
   const body = bodyOf(talk);
   if (talk === general) {
     // A new message or question opens the messages again.
-    if (['user', 'ask', 'error'].includes(item.kind) && at === talk.items.length - 1 && !item.answer) recent = true;
+    if (['user', 'ask', 'error', 'limit'].includes(item.kind) && at === talk.items.length - 1 && !item.answer) recent = true;
     drawTalk(talk);
     if (item.kind === 'user') toEnd(body);
     return;
   }
   const follow = atEnd(body) || item.kind === 'user';
+  // The work goes on, so the choice of another model is over.
+  if (item.kind === 'user') $$('.go-on', body).forEach((box) => { box.hidden = true; });
   const nodes = itemNodes(talk, talk.items, at);
   const old = $(`[data-item="${item.id}"]`, body);
   if (old) {
@@ -872,14 +904,14 @@ function pageUrl(page, more = {}) {
   const colors = isHex(accent) ? { accent, on: brightness(accent) > 0.3 ? '#101218' : '#ffffff' } : {};
   return `/api/pages/${encodeURIComponent(page)}?${new URLSearchParams({ theme: document.documentElement.dataset.theme, ...colors, ...more })}`;
 }
-const pageFrame = ({ page, title }) => `<iframe data-page="${escape(page)}" title="${escape(title)}" sandbox="allow-scripts allow-forms" loading="lazy" src="${escape(pageUrl(page))}"></iframe>`;
+const pageFrame = ({ page, title }, talk) => `<iframe data-page="${escape(page)}" data-talk="${escape(talk)}" title="${escape(title)}" sandbox="allow-scripts allow-forms" loading="lazy" src="${escape(pageUrl(page))}"></iframe>`;
 const fileName = (title) => `${title.replace(/[^\p{L}\p{N} ._-]/gu, ' ').replace(/ +/g, ' ').trim() || 'Page'}.html`;
 const saveLink = ({ page, title }) => `<a class="tool-button" href="${escape(pageUrl(page, { save: true }))}" download="${escape(fileName(title))}" aria-label="Save as a file" title="Save as a file">${icon('save')}</a>`;
 
-function openPage(item) {
+function openPage(item, talk) {
   const bar = make(`<div class="sheet-bar"><b id="dialog-title">${escape(item.title)}</b>${saveLink(item)}
     <button class="tool-button" data-do="close" aria-label="Close" title="Close">${icon('close')}</button></div>`);
-  showDialog('', bar, make(pageFrame(item)));
+  showDialog('', bar, make(pageFrame(item, talk)));
   $('#dialog').classList.add('wide');
 }
 
@@ -896,11 +928,23 @@ async function openLink(frame, url) {
   if (links.includes(url) || await confirmed('Open this address?', url, 'Open')) window.open(url, '_blank', 'noopener');
 }
 
+/** Puts the answers of a form in the text box. You send them yourself, because a script can also ask for this. */
+function takeAnswer(talk, text) {
+  if ($('#dialog').open) $('#dialog').close();
+  const box = $(talk === GENERAL ? '#general .composer textarea' : `.composer[data-adds="${CSS.escape(talk)}"] textarea`);
+  if (!box) return;
+  box.value = [box.value.trim(), text.trim().slice(0, 10_000)].filter(Boolean).join('\n');
+  box.dispatchEvent(new Event('input'));
+  box.focus();
+  toast('Your answers are in the text box. Press Enter to send them.');
+}
+
 addEventListener('message', ({ source, data }) => {
   const frame = $$('iframe[data-page]').find((one) => one.contentWindow === source);
   if (!frame || !data) return;
   const { page } = frame.dataset;
   if (data.page === 'link') openLink(frame, String(data.url));
+  if (data.page === 'answer' && document.activeElement === frame && navigator.userActivation.isActive) takeAnswer(frame.dataset.talk, String(data.text));
   // Only the page that you click in can ask for a file, and Explorer never starts it.
   if (data.page === 'file' && document.activeElement === frame) {
     const talk = frame.closest('[data-files]')?.dataset.files ?? open.id;
@@ -927,7 +971,10 @@ const stepIcon = (title) => ([
   [/^(Looks at the agents|Reads the last answer|Gives|Changes|Adds the agent|Stops|Removes)/, 'people'], [/^(Searches the web|Opens)/, 'globe'], [/^(Searches|Finds)/, 'search'], [/^Lists/, 'folder'], [/^Starts a helper/, 'people'],
 ].find(([test]) => test.test(title))?.[1] ?? 'tool');
 
-const authorOf = (item) => ({ user: 'you', info: 'system' }[item.kind] ?? 'agent');
+const authorOf = (item) => ({ user: 'you', info: 'system', switch: 'system' }[item.kind] ?? 'agent');
+
+/** The model that wrote an item. A later change of the engine tells which one it was before. */
+const writerOf = (items, at, desk) => items.slice(at).find(({ kind }) => kind === 'switch') ?? desk;
 
 /** The nodes of one item: a line with the date when a new day starts, and the item. */
 function itemNodes(talk, items, at) {
@@ -943,7 +990,7 @@ function itemNodes(talk, items, at) {
   else node.innerHTML = `<span class="avatar">${face(desk.look)}</span>`;
   const content = make('<div></div>');
   if (first) {
-    content.append(make(`<div class="head-line"${author === 'you' ? ' style="--name:var(--strong)"' : ''}><b>${author === 'you' ? 'You' : escape(desk.name)}</b>${author === 'agent' ? modelBadge(desk) : ''}<time datetime="${new Date(item.at).toISOString()}">${when(item.at)}</time></div>`));
+    content.append(make(`<div class="head-line"${author === 'you' ? ' style="--name:var(--strong)"' : ''}><b>${author === 'you' ? 'You' : escape(desk.name)}</b>${author === 'agent' ? modelBadge(writerOf(items, at, desk)) : ''}<time datetime="${new Date(item.at).toISOString()}">${when(item.at)}</time></div>`));
   }
   content.append(...itemContent(item, desk, node));
   node.append(content);
@@ -957,19 +1004,21 @@ function itemContent(item, desk, node) {
     const label = { queued: 'Waits until the current work is done', skipped: 'Not sent, because you stopped the work' }[item.delivery];
     if (item.delivery) node.classList.add(item.delivery);
     return part(`${item.origin === 'timer' ? `<div class="reply">${icon('timer')}From the timer</div>` : ''}${item.origin === 'lead' ? `<div class="reply">${icon('people')}Task from ${escape(office.general.name)}, with your approval</div>` : item.from ? `<div class="reply">${icon('share')}Note from ${escape(item.from === 'You' ? 'you' : item.from)}</div>` : ''}
-      <div class="words">${escape(item.text)}</div>${label ? `<small class="state">${label}</small>` : ''}`);
+      ${item.text ? `<div class="words">${escape(item.text)}</div>` : ''}${item.files ? '<div class="added"></div>' : ''}${label ? `<small class="state">${label}</small>` : ''}`)
+      .map((one) => (one.matches('.added') ? addedFiles(item.files, desk.id) : one));
   }
   if (item.kind === 'page') {
     // The general chat is small, so it only shows a button.
     if (desk.id === GENERAL) {
       const button = make(`<button class="button sheet-button">${icon('file')}<span>${escape(item.title)}</span></button>`);
-      button.onclick = () => openPage(item);
+      button.onclick = () => openPage(item, desk.id);
       return [button];
     }
-    const sheet = make(`<div class="sheet"><div class="sheet-bar">${icon('file')}<b>${escape(item.title)}</b>${saveLink(item)}
-      <button class="tool-button" data-do="larger" aria-label="Make larger" title="Make larger">${icon('larger')}</button></div>${pageFrame(item)}</div>`);
+    // Without a frame around it, because it is a part of the answer.
+    const sheet = make(`<div class="sheet">${pageFrame(item, desk.id)}<div class="sheet-line"><small>${escape(item.title)}</small>${saveLink(item)}
+      <button class="tool-button" data-do="larger" aria-label="Make larger" title="Make larger">${icon('larger')}</button></div></div>`);
     if (heights.has(item.page)) $('iframe', sheet).style.setProperty('--high', `${heights.get(item.page)}px`);
-    $('[data-do=larger]', sheet).onclick = () => openPage(item);
+    $('[data-do=larger]', sheet).onclick = () => openPage(item, desk.id);
     return [sheet];
   }
   if (item.kind === 'say') return part(`<div class="text">${markdown(item.text)}</div>`);
@@ -997,6 +1046,7 @@ function itemContent(item, desk, node) {
     return [card];
   }
   if (item.kind === 'changes') return [changesLine(item, desk)];
+  if (item.kind === 'limit') return [limitCard(item, desk)];
   if (item.kind === 'error') {
     const card = make(`<div class="card error">${escape(item.text)}</div>`);
     const engine = Object.keys(LOGINS).find((id) => item.text.startsWith(`You are not signed in to ${LOGINS[id].name}.`));
@@ -1019,6 +1069,56 @@ function itemContent(item, desk, node) {
   return part(`<div class="system"><span>${escape(item.text)}</span></div>`);
 }
 
+// Limits
+
+/** The models of other engines that can go on, the best one first. */
+async function otherModels(desk) {
+  const now = Date.now();
+  const isFull = (engine) => (engine === 'claude' ? office.limit >= 1 : engine === 'openai' && office.chatgpt.some(({ used, resets }) => used >= 1 && resets > now));
+  const engines = ['claude', 'openai', 'copilot'].filter((engine) => engine !== desk.engine && !(engine === 'copilot' && desk.id === GENERAL));
+  await Promise.all([loadModels(), ...engines.filter((engine) => LOGINS[engine]).map((engine) => loadLogin(engine))]);
+  const agents = [...office.desks, office.general];
+  // A model that you use already is a good choice.
+  const used = (engine, all) => agents.find((d) => d.engine === engine && (!all || all.includes(d.model)))?.model;
+  const found = engines.filter((engine) => (engine === 'claude' ? models.claude : models[engine]?.signedIn))
+    .map((engine) => ({ engine, model: used(engine) ?? (engine === 'claude' ? 'default' : 'auto') }));
+  const local = desk.engine === 'ollama' ? [] : models.ollama.filter(({ tools }) => tools).map(({ name }) => name);
+  if (local.length) found.push({ engine: 'ollama', model: used('ollama', local) ?? local[0] });
+  // The office can have an old number for a limit, so a full one stays in the list.
+  return found.sort((a, b) => isFull(a.engine) - isFull(b.engine)).slice(0, 3);
+}
+
+/** The error at a limit, with the models that can go on with the conversation. */
+function limitCard(item, desk) {
+  const card = make(`<div class="card error"><div>${escape(item.text)}</div></div>`);
+  const talk = desk.id === GENERAL ? general : open;
+  const after = talk.items.slice(talk.items.findIndex(({ id }) => id === item.id) + 1);
+  if (after.some(({ kind }) => ['user', 'say', 'tool', 'page', 'limit'].includes(kind))) return card;
+  const box = make(`<div class="go-on" role="status"><div class="note-line">${MARCH}<span>Looks which other models you have</span></div></div>`);
+  card.append(box);
+  otherModels(desk).then((list) => {
+    const row = make('<div class="row"></div>');
+    const buttons = list.map((other, n) => {
+      const button = make(`<button class="button small${n ? '' : ' main'}">${logo(other)}Continue with ${escape(modelName(other))}</button>`);
+      button.title = companyOf(other.engine) ? `This conversation then goes to ${companyOf(other.engine)}.` : 'This model runs on your computer.';
+      button.onclick = async () => {
+        buttons.forEach((b) => { b.disabled = true; });
+        await attempt(() => api(`/api/desks/${desk.id}/continue`, other));
+        buttons.forEach((b) => { b.disabled = false; });
+      };
+      return button;
+    });
+    const more = make('<button class="button small">Choose a model</button>');
+    more.onclick = () => (desk.id === GENERAL ? openSettings('general') : chooseModel());
+    row.append(...buttons, more);
+    const body = bodyOf(talk);
+    const follow = body && atEnd(body);
+    box.replaceChildren(make(`<small>${list.length ? 'Another model can go on. It gets the conversation until now.' : 'You have no other model at this moment.'}</small>`), row);
+    if (follow) toEnd(body);
+  });
+  return card;
+}
+
 // Undo
 
 const fileLine = ({ path, kind }) => `<div class="file-line"><span class="kind ${kind}">${kind}</span><span data-file="${escape(path)}">${escape(path)}</span></div>`;
@@ -1030,13 +1130,19 @@ function changesLine(item, desk) {
   const line = make(`<div class="changes-line"><details class="step"><summary>${icon(back ? 'undo' : 'pencil')}<span>${count(item.count, 'file')} ${back ? 'put back' : 'changed'}</span></summary>
     <div class="file-list">${item.files.map(fileLine).join('')}${andMore(item.count, item.files.length)}</div></details></div>`);
   if (item.state !== 'old') {
-    const button = make(`<button class="button small" title="${back ? 'Put the changes of this task back again' : 'Put the files back as they were before this task'}">${icon(back ? 'redo' : 'undo')}${back ? 'Redo' : 'Undo'}</button>`);
+    const eye = make(`<button class="button small" data-do="look" title="Show the lines that changed">${icon('eye')}Look</button>`);
+    eye.onclick = async () => {
+      eye.disabled = true;
+      await attempt(() => lookAt(item, desk.id, () => undoTask(item, desk.id, !back)));
+      eye.disabled = false;
+    };
+    const button = make(`<button class="button small" data-do="undo" title="${back ? 'Put the changes of this task back again' : 'Put the files back as they were before this task'}">${icon(back ? 'redo' : 'undo')}${back ? 'Redo' : 'Undo'}</button>`);
     button.onclick = async () => {
       button.disabled = true;
       await attempt(() => undoTask(item, desk.id, !back));
       button.disabled = false;
     };
-    line.append(button);
+    line.append(eye, button);
   }
   return line;
 }

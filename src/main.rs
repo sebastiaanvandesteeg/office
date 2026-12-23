@@ -2,11 +2,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod accounts;
+mod added;
 mod api;
 mod claude;
 mod codex;
 mod copilot;
 mod desk;
+mod embed;
 mod files;
 mod git;
 mod hosts;
@@ -15,7 +17,10 @@ mod notify;
 mod office;
 mod ollama;
 mod pages;
+mod registry;
+mod retell;
 mod shell;
+mod startup;
 mod timer;
 mod tools;
 mod undo;
@@ -32,6 +37,10 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
 const FIRST_PORT: u16 = 4517;
+/// The name of the folder with your data, in your user folder.
+const HOME: &str = ".office";
+/// After you sign in, the network and Ollama need some time. The timers wait for that.
+const CALM: Duration = Duration::from_secs(30);
 /// How long the program stays after you close the last window, when nobody works and no timer is on.
 const STAY: Duration = Duration::from_secs(20);
 const EXAMPLE: &str = "--accent: #2fa36b;\n  --main: #20262b;\n  --floor: #12181c;";
@@ -50,11 +59,20 @@ struct Options {
     home: PathBuf,
     port: u16,
     window: bool,
+    /// Windows starts the office, so no window opens. All other things work as usual.
+    background: bool,
+}
+
+impl Options {
+    /// You started the office yourself, so you see it and can answer.
+    fn asks(&self) -> bool {
+        self.window && !self.background
+    }
 }
 
 fn options() -> Result<Options, String> {
     let user = std::env::home_dir().ok_or("Can't find your home folder.")?;
-    let mut options = Options { home: user.join(".office"), port: FIRST_PORT, window: true };
+    let mut options = Options { home: user.join(HOME), port: FIRST_PORT, window: true, background: false };
     let mut words = std::env::args().skip(1);
     while let Some(word) = words.next() {
         let mut value = || words.next().ok_or(format!("{word} needs a value."));
@@ -62,8 +80,11 @@ fn options() -> Result<Options, String> {
             "--home" => options.home = std::path::absolute(value()?).map_err(|e| e.to_string())?,
             "--port" => options.port = value()?.parse().map_err(|_| "--port needs a number.")?,
             "--no-window" => options.window = false,
+            startup::BACKGROUND => options.background = true,
             other => {
-                return Err(format!("Unknown option {other}. Use --home, --port or --no-window."));
+                return Err(format!(
+                    "Unknown option {other}. Use --home, --port, --background or --no-window."
+                ));
             }
         }
     }
@@ -89,6 +110,11 @@ async fn run() -> Result<(), String> {
     let options = options()?;
     // Read this now. A new build can replace the file while the office is open.
     build();
+    let own_home = std::env::home_dir().is_none_or(|user| user.join(HOME) != options.home);
+    startup::prepare(
+        own_home.then_some(options.home.as_path()),
+        (options.port != FIRST_PORT).then_some(options.port),
+    );
     let Some((listener, port)) = find_port(&options).await? else { return Ok(()) };
     let office = Office::open(options.home.clone(), port)?;
     let css = options.home.join("custom.css");
@@ -98,11 +124,15 @@ async fn run() -> Result<(), String> {
     }
     web::write_hook(&options.home);
     println!("The office is open at http://127.0.0.1:{port}");
-    tokio::spawn(timer::keep_time(office.clone()));
+    tokio::spawn(timer::keep_time(office.clone(), if options.background { CALM } else { Duration::ZERO }));
     tokio::spawn(git::keep_looking(office.clone()));
+    tokio::spawn(codex::keep_limits(office.clone()));
+    added::tidy(&office);
     tokio::spawn(undo::tidy(office.clone()));
     if options.window {
-        open_window(port, "");
+        if !options.background {
+            open_window(port, "");
+        }
         tokio::spawn(notify::keep_posted(office.clone()));
         tokio::spawn(close_when_empty(office.clone()));
     }
@@ -149,9 +179,9 @@ async fn find_port(options: &Options) -> Result<Option<(TcpListener, u16)>, Stri
             if answer["office"].as_str().map(Path::new) == Some(&options.home) {
                 // The first versions do not tell when they were built.
                 let older = answer["build"].as_u64().unwrap_or(0) < build();
-                if !older || end.is_none() && !can_stop(&client, &address, options.window).await {
+                if !older || end.is_none() && !can_stop(&client, &address, options.asks()).await {
                     println!("The office is open already at {address}");
-                    if options.window {
+                    if options.asks() {
                         open_window(port, "");
                     }
                     return Ok(None);

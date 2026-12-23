@@ -1025,7 +1025,8 @@ mod tests {
             let known = self.office.with(&self.id, last).unwrap();
             let turn = self.office.with(&self.id, |s| {
                 let text = "Do the work".to_string();
-                s.push(Body::User { text, delivery: Delivery::Sent, from: None, origin: Origin::Direct });
+                let (delivery, origin, files) = (Delivery::Sent, Origin::Direct, Vec::new());
+                s.push(Body::User { text, delivery, from: None, origin, files });
                 s.begin_if_idle().unwrap()
             });
             before(&self.office, &self.id, turn.unwrap()).await;

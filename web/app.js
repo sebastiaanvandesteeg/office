@@ -2,6 +2,7 @@ import {
   $, $$, ACCESS, DAYS, GENERAL, LOGINS, MARCH, api, attempt, clock, companyOf, confirmed, count, date, deskOf, engineName, folderName, goesOnline, isHex, loadLogin,
   loadModels, make, modelName, models, momentsOf, office, showDialog, signIn, soon, toast, when,
 } from './base.js';
+import { acceptFiles, addedFiles, hasFiles, packed, sent } from './added.js';
 import { drawGit, gitFacts, refreshGit, tileSign } from './git.js';
 import { icon } from './icons.js';
 import { logo, logoOf } from './logos.js';
@@ -740,16 +741,24 @@ function drawComposer(talk) {
   if (small) {
     $('[data-do=model]', form).onclick = () => openSettings('general');
     $('[data-do=show]', form).onclick = () => showRecent(true);
-  }
+  } else acceptFiles(form, desk);
   form.onsubmit = (event) => {
     event.preventDefault();
     const text = box.value.trim();
-    if (!text) return;
+    if (form.inert || !text && !hasFiles(desk.id)) return;
     attempt(async () => {
-      await api(`/api/desks/${desk.id}/send`, { text });
-      drafts.delete(desk.id);
-      box.value = '';
-      grow();
+      // Large files take a moment, and a second Enter must not send them again.
+      form.inert = true;
+      try {
+        await api(`/api/desks/${desk.id}/send`, { text, files: small ? [] : await packed(desk.id) });
+        if (!small) sent(desk.id);
+        drafts.delete(desk.id);
+        box.value = '';
+        grow();
+      } finally {
+        form.inert = false;
+        box.focus();
+      }
     });
   };
   $('.stop-work', form).onclick = () => attempt(() => api(`/api/desks/${desk.id}/stop`));
@@ -895,14 +904,14 @@ function pageUrl(page, more = {}) {
   const colors = isHex(accent) ? { accent, on: brightness(accent) > 0.3 ? '#101218' : '#ffffff' } : {};
   return `/api/pages/${encodeURIComponent(page)}?${new URLSearchParams({ theme: document.documentElement.dataset.theme, ...colors, ...more })}`;
 }
-const pageFrame = ({ page, title }) => `<iframe data-page="${escape(page)}" title="${escape(title)}" sandbox="allow-scripts allow-forms" loading="lazy" src="${escape(pageUrl(page))}"></iframe>`;
+const pageFrame = ({ page, title }, talk) => `<iframe data-page="${escape(page)}" data-talk="${escape(talk)}" title="${escape(title)}" sandbox="allow-scripts allow-forms" loading="lazy" src="${escape(pageUrl(page))}"></iframe>`;
 const fileName = (title) => `${title.replace(/[^\p{L}\p{N} ._-]/gu, ' ').replace(/ +/g, ' ').trim() || 'Page'}.html`;
 const saveLink = ({ page, title }) => `<a class="tool-button" href="${escape(pageUrl(page, { save: true }))}" download="${escape(fileName(title))}" aria-label="Save as a file" title="Save as a file">${icon('save')}</a>`;
 
-function openPage(item) {
+function openPage(item, talk) {
   const bar = make(`<div class="sheet-bar"><b id="dialog-title">${escape(item.title)}</b>${saveLink(item)}
     <button class="tool-button" data-do="close" aria-label="Close" title="Close">${icon('close')}</button></div>`);
-  showDialog('', bar, make(pageFrame(item)));
+  showDialog('', bar, make(pageFrame(item, talk)));
   $('#dialog').classList.add('wide');
 }
 
@@ -919,11 +928,23 @@ async function openLink(frame, url) {
   if (links.includes(url) || await confirmed('Open this address?', url, 'Open')) window.open(url, '_blank', 'noopener');
 }
 
+/** Puts the answers of a form in the text box. You send them yourself, because a script can also ask for this. */
+function takeAnswer(talk, text) {
+  if ($('#dialog').open) $('#dialog').close();
+  const box = $(talk === GENERAL ? '#general .composer textarea' : `.composer[data-adds="${CSS.escape(talk)}"] textarea`);
+  if (!box) return;
+  box.value = [box.value.trim(), text.trim().slice(0, 10_000)].filter(Boolean).join('\n');
+  box.dispatchEvent(new Event('input'));
+  box.focus();
+  toast('Your answers are in the text box. Press Enter to send them.');
+}
+
 addEventListener('message', ({ source, data }) => {
   const frame = $$('iframe[data-page]').find((one) => one.contentWindow === source);
   if (!frame || !data) return;
   const { page } = frame.dataset;
   if (data.page === 'link') openLink(frame, String(data.url));
+  if (data.page === 'answer' && document.activeElement === frame && navigator.userActivation.isActive) takeAnswer(frame.dataset.talk, String(data.text));
   // Only the page that you click in can ask for a file, and Explorer never starts it.
   if (data.page === 'file' && document.activeElement === frame) {
     const talk = frame.closest('[data-files]')?.dataset.files ?? open.id;
@@ -983,19 +1004,21 @@ function itemContent(item, desk, node) {
     const label = { queued: 'Waits until the current work is done', skipped: 'Not sent, because you stopped the work' }[item.delivery];
     if (item.delivery) node.classList.add(item.delivery);
     return part(`${item.origin === 'timer' ? `<div class="reply">${icon('timer')}From the timer</div>` : ''}${item.origin === 'lead' ? `<div class="reply">${icon('people')}Task from ${escape(office.general.name)}, with your approval</div>` : item.from ? `<div class="reply">${icon('share')}Note from ${escape(item.from === 'You' ? 'you' : item.from)}</div>` : ''}
-      <div class="words">${escape(item.text)}</div>${label ? `<small class="state">${label}</small>` : ''}`);
+      ${item.text ? `<div class="words">${escape(item.text)}</div>` : ''}${item.files ? '<div class="added"></div>' : ''}${label ? `<small class="state">${label}</small>` : ''}`)
+      .map((one) => (one.matches('.added') ? addedFiles(item.files, desk.id) : one));
   }
   if (item.kind === 'page') {
     // The general chat is small, so it only shows a button.
     if (desk.id === GENERAL) {
       const button = make(`<button class="button sheet-button">${icon('file')}<span>${escape(item.title)}</span></button>`);
-      button.onclick = () => openPage(item);
+      button.onclick = () => openPage(item, desk.id);
       return [button];
     }
-    const sheet = make(`<div class="sheet"><div class="sheet-bar">${icon('file')}<b>${escape(item.title)}</b>${saveLink(item)}
-      <button class="tool-button" data-do="larger" aria-label="Make larger" title="Make larger">${icon('larger')}</button></div>${pageFrame(item)}</div>`);
+    // Without a frame around it, because it is a part of the answer.
+    const sheet = make(`<div class="sheet">${pageFrame(item, desk.id)}<div class="sheet-line"><small>${escape(item.title)}</small>${saveLink(item)}
+      <button class="tool-button" data-do="larger" aria-label="Make larger" title="Make larger">${icon('larger')}</button></div></div>`);
     if (heights.has(item.page)) $('iframe', sheet).style.setProperty('--high', `${heights.get(item.page)}px`);
-    $('[data-do=larger]', sheet).onclick = () => openPage(item);
+    $('[data-do=larger]', sheet).onclick = () => openPage(item, desk.id);
     return [sheet];
   }
   if (item.kind === 'say') return part(`<div class="text">${markdown(item.text)}</div>`);

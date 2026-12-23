@@ -340,11 +340,14 @@ code { font: 13.5px/1.45 var(--mono); background: var(--rail); border-radius: 5p
 pre { font: 13px/1.5 var(--mono); background: var(--side); border: 1px solid var(--line); border-radius: 9px; padding: 11px 13px; margin: 0; overflow: auto; max-height: 380px; max-width: 920px; }
 pre code { background: none; padding: 0; font: inherit; }
 
-/* A page that an agent made, with a border of pixels */
-.sheet { max-width: 920px; margin: 9px 4px 12px; background: var(--main); box-shadow: 0 -4px 0 var(--raised), 0 4px 0 var(--raised), -4px 0 0 var(--raised), 4px 0 0 var(--raised); }
+/* A page that an agent made. It is a part of the answer, so it has only a quiet line below it. */
+.sheet { max-width: 920px; margin: 6px 0 10px; }
+.sheet-line { display: flex; align-items: center; gap: 2px; margin-top: 3px; color: var(--quiet); }
+.sheet-line small { min-width: 0; margin-right: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sheet-line .tool-button { width: 28px; height: 28px; font-size: 13px; }
 .sheet-bar { display: flex; align-items: center; gap: 4px; padding: 3px 4px 7px 12px; background: var(--raised); color: var(--quiet); }
 .sheet-bar b { flex: 1; min-width: 0; margin-left: 6px; overflow: hidden; color: var(--strong); font-size: 14.5px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
-.sheet iframe { display: block; width: 100%; height: min(var(--high, 380px), 72vh); border: 0; }
+.sheet iframe { display: block; width: 100%; height: min(var(--high, 380px), max(72vh, 1400px)); border: 0; }
 .sheet-button { display: inline-flex; align-items: center; gap: 9px; max-width: 100%; margin: 3px 0; }
 .sheet-button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -420,6 +423,24 @@ pre code { background: none; padding: 0; font: inherit; }
 .composer textarea { flex: 1; min-width: 0; min-height: 38px; max-height: 42vh; padding: 8px 0; border: 0; background: none; resize: none; outline: none; }
 .composer:focus-within { box-shadow: 0 0 0 1px color-mix(in oklab, var(--quiet) 50%, transparent); }
 .composer .tool-button { width: 38px; height: 38px; }
+.composer[data-adds] { flex-wrap: wrap; padding-left: 6px; }
+.composer.drop { box-shadow: 0 0 0 2px var(--accent); }
+/* Pictures and files of a message, before you send it and after */
+.adds { display: flex; flex: 1 0 100%; flex-wrap: wrap; align-items: flex-end; gap: 8px; max-height: 190px; padding: 5px 4px 3px; overflow: auto; }
+.adds .warning { flex: 1 0 100%; margin: 0; font-size: 13px; }
+.added { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; margin: 6px 0 4px; }
+.add { display: flex; align-items: center; gap: 8px; max-width: 100%; min-width: 0; min-height: 38px; padding: 4px 11px; border-radius: 8px; background: var(--side); color: var(--ink); font-size: 14px; }
+.add > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.add small { flex: none; }
+.add .icon { flex: none; font-size: 14px; }
+.adds .add { position: relative; max-width: 300px; padding-right: 2px; background: var(--main); }
+.adds .add .tool-button { width: 30px; height: 30px; font-size: 12px; }
+.add.picture { height: 150px; padding: 0; overflow: hidden; color: var(--quiet); }
+.add.picture img { display: block; min-width: 40px; max-width: min(320px, 100%); height: 100%; object-fit: contain; }
+.adds .add.picture { height: 74px; }
+.adds .add.picture .tool-button { position: absolute; top: 4px; right: 4px; width: 24px; height: 24px; background: var(--rail); color: var(--strong); }
+.picture-view { display: grid; place-items: center; min-height: 0; padding: 12px; overflow: auto; }
+.picture-view img { max-width: 100%; max-height: calc(100vh - 130px); }
 .composer .send { color: var(--accent); }
 :root:not([data-theme="light"]) .composer .send { color: color-mix(in oklab, var(--accent), #fff 38%); }
 .composer .stop-work { color: #fff; background: var(--bad); }
@@ -471,8 +492,8 @@ pre code { background: none; padding: 0; font: inherit; }
 dialog { width: min(660px, calc(100vw - 32px)); max-height: calc(100vh - 48px); padding: 26px 28px; border: 0; border-radius: 16px; background: var(--main); color: var(--ink); box-shadow: 0 0 0 1px var(--line), 0 24px 70px rgb(0 0 0 / .6); overflow: auto; }
 dialog.wide { width: min(1120px, calc(100vw - 32px)); height: calc(100vh - 48px); padding: 0; overflow: hidden; border-radius: 0; }
 dialog.wide[open] { display: flex; flex-direction: column; }
-dialog.wide.fit { height: auto; max-height: calc(100vh - 48px); }
-dialog.wide iframe { flex: 1; width: 100%; min-height: 0; border: 0; }
+dialog.wide.fit { height: fit-content; max-height: calc(100vh - 48px); }
+dialog.wide iframe { flex: 1; width: calc(100% - 48px); min-height: 0; margin: 20px 24px; border: 0; }
 dialog[open] { animation: rise .2s ease; }
 dialog::backdrop { background: rgb(0 0 0 / .68); }
 @keyframes rise { from { transform: scale(.95); opacity: 0; } }

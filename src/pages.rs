@@ -1,30 +1,35 @@
-//! Pages that agents make for you, in the pixel art style of the office.
+//! Pages that agents make for you, such as two versions of a design, an animation or a form.
 //!
-//! An agent writes simple HTML, and the office adds the style and the pictures. See page.md for what the
-//! agents read, and web/page.css and web/page.js for the kit.
+//! The agent decides when a page helps, and writes all of it. The office only adds its colors and fonts, and the
+//! pictures of the project. See page.md for what the agents read, and web/page.css and web/page.js.
 //!
 //! A page can contain text and scripts from the internet. So it runs in a closed frame: it can't reach the
 //! office, other pages or the internet. The rules are in `RULES`, and the window sets the other half with
 //! `frames` and the `sandbox` of its frames.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::desk::{Body, cut};
+use crate::added;
+use crate::desk::{Access, Body, cut};
+use crate::embed::{self, Place};
 use crate::office::{Office, random_id};
 
 pub const TOOL: &str = "show_page";
 /// The name of the tool in Claude Code.
 pub const CLAUDE_TOOL: &str = "mcp__office__show_page";
 const MAX: usize = 400_000;
+/// An HTML file of the project, with its styles and scripts.
+const MAX_FILE: usize = 4 << 20;
 
 /// What a page can use: only what is in the page itself.
 const RULES: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; \
                      font-src data:; media-src data: blob:; form-action 'none'; base-uri 'none'";
 
-/// A file of the kit.
+/// A file of the window.
 macro_rules! web {
     ($name:literal) => {{
         // A debug build reads the file again each time, so you only reload the window.
@@ -42,8 +47,12 @@ macro_rules! web {
 pub struct Page {
     title: String,
     html: String,
-    /// The agent that made the page. It stands in the picture at the top.
-    look: Value,
+    /// The address of each picture in the page, with the picture itself.
+    #[serde(default)]
+    pictures: BTreeMap<String, String>,
+    /// This is a file of the project. It gets no style of the office.
+    #[serde(default)]
+    file: bool,
 }
 
 /// How the window looks now.
@@ -58,45 +67,66 @@ pub struct Light {
 }
 
 /// The skill: what the agents read about pages.
-pub fn about() -> String {
-    // The names come from the kit, so this list is always complete.
-    let kit = include_str!("../web/pictures.js");
-    let list = kit
-        .split_once("const PICTURES = {")
-        .and_then(|(_, rest)| rest.split_once("\n};"))
-        .map_or("", |p| p.0);
-    let names: Vec<&str> =
-        list.lines().filter_map(|line| line.trim().split_once(": [").map(|p| p.0)).collect();
-    include_str!("page.md").replace("PICTURES", &names.join(" ")).trim().to_string()
+pub fn about() -> &'static str {
+    include_str!("page.md").trim()
 }
 
 pub fn input() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "title": {"type": "string", "description": "A short title"},
-            "html": {"type": "string", "description": "The content as HTML"},
+            "title": {"type": "string", "description": "A few words that say what it is"},
+            "html": {"type": "string", "description": "What the user sees, as HTML"},
+            "file": {"type": "string", "description": "The path of an HTML file or a picture of the project, in place of html"},
         },
-        "required": ["title", "html"],
+        "required": ["title"],
     })
 }
 
 /// Keeps the page and puts it in the conversation.
 pub fn show(office: &Office, id: &str, input: &Value) -> Result<String, String> {
-    let html = input["html"].as_str().map(str::trim).filter(|h| !h.is_empty()).ok_or("The html is empty.")?;
-    if html.len() > MAX {
-        return Err("The page is too large. Make it shorter.".into());
-    }
-    let title = input["title"].as_str().map(str::trim).filter(|t| !t.is_empty()).unwrap_or("Page");
-    let title = cut(&title.split_whitespace().collect::<Vec<_>>().join(" "), 120);
-    let look = office.with(id, |s| json!(s.desk.setup.look)).ok_or(crate::office::NO_DESK)?;
+    let setup = office.with(id, |s| s.desk.setup.clone()).ok_or(crate::office::NO_DESK)?;
+    let text = |name: &str| input[name].as_str().map(str::trim).filter(|text| !text.is_empty());
+    let project = PathBuf::from(&setup.folder);
+    let mut place = Place {
+        folders: vec![project.clone(), added::folder(&office.home, id)],
+        base: project,
+        anywhere: setup.access == Access::All && !setup.lead,
+    };
+    let (html, file) = match (text("html"), text("file")) {
+        (Some(html), _) if html.len() > MAX => return Err("The page is too large. Make it shorter.".into()),
+        (Some(html), _) => (html.to_string(), false),
+        (None, Some(file)) => {
+            let path = place.find(file).ok_or(format!("There is no file {file} in the project."))?;
+            let html = std::fs::read(&path).map_err(|e| format!("Can't read {file}: {e}"))?;
+            if embed::kind_of(&path, &html).is_some() {
+                (format!("<img src=\"{}\" alt=\"\">", escape(file)), false)
+            } else if !path
+                .extension()
+                .is_some_and(|end| end.to_string_lossy().to_lowercase().starts_with("htm"))
+            {
+                return Err(format!("{file} is not an HTML file and not a picture."));
+            } else {
+                place.base = path.parent().unwrap_or(&place.base).to_path_buf();
+                let html = embed::one_file(&String::from_utf8_lossy(&html), &place);
+                if html.len() > MAX_FILE {
+                    return Err(format!("{file} is too large to show."));
+                }
+                (html, true)
+            }
+        }
+        _ => return Err("Give the html, or the path of a file.".into()),
+    };
+    let pictures = embed::pictures(&html, &place)?;
+    let title = cut(&text("title").unwrap_or("Page").split_whitespace().collect::<Vec<_>>().join(" "), 120);
     let page = random_id();
-    let file = path(&office.home, &page).ok_or("Can't make the page.")?;
-    let text = json!(Page { title: title.clone(), html: html.into(), look }).to_string();
-    let made = std::fs::create_dir_all(office.home.join("pages")).and_then(|()| std::fs::write(file, text));
+    let to = path(&office.home, &page).ok_or("Can't make the page.")?;
+    let text = json!(Page { title: title.clone(), html, pictures, file }).to_string();
+    let made = std::fs::create_dir_all(office.home.join("pages")).and_then(|()| std::fs::write(to, text));
     made.map_err(|e| format!("Can't write the page: {e}"))?;
     office.with(id, |s| s.push(Body::Page { title, page }));
-    Ok("The user sees the page now. Write one short sentence, and do not repeat the content.".into())
+    Ok("The user sees it now in the conversation, above your next text. Do not repeat in text what it shows."
+        .into())
 }
 
 fn path(home: &Path, page: &str) -> Option<PathBuf> {
@@ -110,8 +140,9 @@ pub fn read(home: &Path, page: &str) -> Option<Page> {
 
 /// The words of a page, for the general chat.
 pub fn words(home: &Path, page: &str) -> String {
-    let words = read(home, page).and_then(|page| crate::web::words_of(&page.html));
-    words.unwrap_or_else(|| "[the page is gone]".into())
+    let Some(page) = read(home, page) else { return "[the page is gone]".into() };
+    let words = crate::web::words_of(&page.html).filter(|words| !words.trim().is_empty());
+    words.unwrap_or_else(|| "[only something to look at, without text]".into())
 }
 
 /// The window can only show pages in its frames. So a page can't take you, or your data, to another site.
@@ -140,25 +171,32 @@ impl Page {
             .filter(|(_, color)| is_color(color))
             .map(|(name, color)| format!("{name}:{color};"))
             .collect();
-        // Only the colors and fonts at the top of style.css. The other rules are for the window.
-        let style = web!("style.css");
-        let style = style.split("\n* {").next().unwrap_or("");
-        let scripts = [web!("people.js"), web!("worlds.js"), web!("pictures.js"), web!("page.js")];
-        let scripts = scripts.map(|text| one_file(&text));
+        // A "<" in the pictures can't end the script.
+        let pictures = json!(self.pictures).to_string().replace('<', "\\u003c");
+        let script =
+            web!("page.js").replace("const PICTURES = {};", &format!("const PICTURES = {pictures};"));
+        // A file of the project looks the same as in a browser, so it is on white paper.
+        let style = if self.file {
+            "<meta name=\"color-scheme\" content=\"light\">".to_string()
+        } else {
+            // Only the colors and fonts at the top of style.css. The other rules are for the window.
+            let colors = web!("style.css");
+            let colors = colors.split("\n* {").next().unwrap_or("");
+            format!(
+                "<style>@layer office {{\n{colors}\n{css}\n}}</style>\n\
+                 <style>@layer office {{\n{custom}\n}}</style>",
+                css = web!("page.css"),
+                custom = custom_css.replace("</", "<\\/"),
+            )
+        };
         format!(
-            "<!doctype html>\n<html lang=\"en\" data-theme=\"{theme}\" data-look=\"{look}\" style=\"{colors}\">\n\
+            "<!doctype html>\n<html lang=\"en\" data-theme=\"{theme}\"{saved} style=\"{colors}\">\n\
              <head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\">\n\
-             <title>{title}</title>\n\
-             <script>window.pageProblems = []; addEventListener('error', (event) => {{ if (event.message) \
-             window.pageProblems.push(event.message); }});</script>\n\
-             <style>{style}\n{css}\n{custom}</style>\n<script type=\"module\">{scripts}</script></head>\n\
-             <body><main>{html}</main></body></html>\n",
-            look = escape(&self.look.to_string()),
+             <title>{title}</title>\n<script>{script}</script>\n{style}</head>\n\
+             <body>\n{html}\n</body></html>\n",
+            saved = if light.save { " data-saved" } else { "" },
             title = escape(&self.title),
-            css = web!("page.css"),
-            custom = custom_css.replace("</", "<\\/"),
-            scripts = scripts.join("\n"),
-            html = self.html,
+            html = embed::in_styles(&self.html, &self.pictures),
         )
     }
 
@@ -174,7 +212,9 @@ impl Page {
              <body><iframe title=\"{title}\" sandbox=\"allow-scripts allow-forms\" srcdoc=\"{page}\"></iframe>\n\
              <script>addEventListener('message', ({{ data }}) => {{\n\
              if (data?.page === 'link' && /^https?:/.test(data.url) && confirm(`Open ${{data.url}}?`)) \
-             open(data.url, '_blank', 'noopener');\n}});</script></body></html>\n",
+             open(data.url, '_blank', 'noopener');\n\
+             if (data?.page === 'answer') alert('You can only send an answer in the office.');\n\
+             }});</script></body></html>\n",
             title = escape(&self.title),
             page = escape(page),
         )
@@ -189,34 +229,40 @@ fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
-/// The scripts are modules of the window. In a page they are one script, so the imports go.
-fn one_file(text: &str) -> String {
-    let lines = text.lines().filter(|line| !line.starts_with("import "));
-    lines.map(|line| line.strip_prefix("export ").unwrap_or(line)).collect::<Vec<_>>().join("\n")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn page(html: &str) -> Page {
-        Page { title: "Eggs & \"more\"".into(), html: html.into(), look: json!({"shirt": "#0c467f"}) }
+        let pictures = [("egg.png".to_string(), "data:image/png;base64,AAAA".to_string())].into();
+        Page { title: "Eggs & \"more\"".into(), html: html.into(), pictures, file: false }
     }
 
     #[test]
     fn the_skill_is_short_enough_for_claude_code() {
         let about = about();
-        assert!(about.contains(" sun cloud rain ") && !about.contains("PICTURES"), "{about}");
         // Claude Code cuts the description of a tool after 2048 characters.
         assert!(about.chars().count() <= 2048, "{}", about.chars().count());
     }
 
     #[test]
-    fn a_page_is_one_file_without_imports() {
-        let html = page("<h1>Eggs</h1>").to_html(&Light::default(), "");
-        assert!(html.contains("<main><h1>Eggs</h1></main>") && html.contains("Eggs &amp; &quot;more&quot;"));
-        assert!(!html.contains("\nimport ") && !html.contains("\nexport ") && !html.contains("#rail"));
-        assert!(html.contains("--block-1") && html.contains("data-theme=\"dark\""));
+    fn a_page_has_only_what_the_agent_made() {
+        let own = "<style>p { background: url(egg.png) }</style><p>Eggs</p>";
+        let html = page(own).to_html(&Light::default(), ":root { --main: red }</style>");
+        let body = html.split_once("<body>\n").unwrap().1.split_once("\n</body>").unwrap().0;
+        assert_eq!(body, own.replace("egg.png", "data:image/png;base64,AAAA"));
+        assert!(
+            html.contains("Eggs &amp; &quot;more&quot;") && html.contains("const PICTURES = {\"egg.png\":")
+        );
+        assert!(
+            html.contains("--block-1") && html.contains("data-theme=\"dark\"") && !html.contains("#rail")
+        );
+        // Your own style is in the page too, and it can't end the style element.
+        assert!(html.contains("--main: red }<\\/style>"));
+        let file = Page { file: true, ..page(own) }.to_html(&Light::default(), "p { color: red }");
+        assert!(
+            !file.contains("@layer") && !file.contains("color: red") && file.contains("content=\"light\"")
+        );
     }
 
     #[test]
@@ -255,6 +301,53 @@ mod tests {
         for wrong in ["", "../office", "a/b", "a.b"] {
             assert!(read(&home, wrong).is_none(), "{wrong}");
         }
+
+        // An older page has other fields, and it still opens.
+        let old = r#"{"title": "Old", "html": "<canvas></canvas>", "look": {"shirt": "red"}}"#;
+        std::fs::write(home.join("pages/old.json"), old).unwrap();
+        assert!(words(&home, "old").contains("without text") && words(&home, "gone").contains("gone"));
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn an_agent_can_show_a_file_of_its_project() {
+        let home = std::env::temp_dir().join(format!("office-test-{}", random_id()));
+        let office = Office::open(home.clone(), 0).unwrap();
+        let (project, other) = (home.join("shop"), home.join("other"));
+        for folder in [&project, &other] {
+            std::fs::create_dir_all(folder.join("site")).unwrap();
+            std::fs::write(folder.join("site/index.html"), "<link rel=stylesheet href=a.css><p>Eggs</p>")
+                .unwrap();
+            std::fs::write(folder.join("site/a.css"), "p { color: red }").unwrap();
+        }
+        let agent = |access: &str| {
+            let setup = json!({"name": access, "model": "x", "folder": project, "access": access});
+            office.add_desk(serde_json::from_value(setup).unwrap()).unwrap()
+        };
+        let last = |id: &str| {
+            let Some(Body::Page { page, .. }) = office.with(id, |s| s.items().last().unwrap().body.clone())
+            else {
+                panic!("no page")
+            };
+            read(&home, &page).unwrap()
+        };
+        let careful = agent("ask");
+        show(&office, &careful, &json!({"title": "Site", "file": "site/index.html"})).unwrap();
+        let page = last(&careful);
+        assert!(page.file && page.html == "<style>p { color: red }</style><p>Eggs</p>", "{}", page.html);
+        // Only an agent that can do everything can show a file of another folder.
+        let input = json!({"title": "Site", "file": other.join("site/index.html")});
+        assert!(show(&office, &careful, &input).is_err());
+        let free = agent("all");
+        show(&office, &free, &input).unwrap();
+        assert!(last(&free).file);
+        assert!(show(&office, &free, &json!({"title": "Nothing"})).is_err());
+        // A picture is good too, and another file is not.
+        std::fs::write(project.join("a&b.png"), b"\x89PNG").unwrap();
+        show(&office, &careful, &json!({"title": "Logo", "file": "a&b.png"})).unwrap();
+        let page = last(&careful);
+        assert!(!page.file && page.pictures.contains_key("a&b.png"), "{}", page.html);
+        assert!(show(&office, &careful, &json!({"title": "Style", "file": "site/a.css"})).is_err());
         std::fs::remove_dir_all(home).unwrap();
     }
 }

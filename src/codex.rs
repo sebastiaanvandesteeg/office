@@ -17,11 +17,12 @@ use tokio::process::{Child, ChildStdout, Command};
 use tokio::sync::{Mutex, Notify, mpsc};
 use tokio::time::Instant;
 
+use crate::added::Message;
 use crate::copilot::{AUTO, FREE, Model, Process, State, about, connect, introduce, problem_of};
 use crate::desk::{Access, Answer, Body, Desk, cut, describe, preview};
 use crate::office::{Office, Seat, Shared, now};
 use crate::tools::{KillTree, find_program, hide_window, in_project};
-use crate::{git, lead, pages, shell};
+use crate::{added, git, lead, pages, shell};
 
 /// The start of the error when you did not sign in. The interface shows a button next to it.
 pub const NO_LOGIN: &str = "You are not signed in to OpenAI.";
@@ -45,11 +46,11 @@ const LEAD_OFF: [&str; 8] = [
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 /// Sends a message, and starts Codex first if it does not run.
-pub fn send(office: &Shared, id: &str, text: &str) -> Result<(), String> {
+pub fn send(office: &Shared, id: &str, message: Message) -> Result<(), String> {
     if office.with(id, |s| s.codex.is_none()).unwrap_or(false) {
         start(office, id)?;
     }
-    office.with(id, |s| s.codex.as_ref().map(|c| c.send(text)));
+    office.with(id, |s| s.codex.as_ref().map(|c| c.send(message)));
     Ok(())
 }
 
@@ -171,7 +172,7 @@ struct Listener {
     turn: Option<String>,
     ready: bool,
     /// The messages that came before the thread was ready.
-    waiting: VecDeque<String>,
+    waiting: VecDeque<Message>,
     stop: Arc<Notify>,
     kill: Arc<Notify>,
     /// The parts of Codex that stream now, with the items that get the text.
@@ -212,7 +213,7 @@ impl Listener {
         mut self,
         mut child: Child,
         stdout: ChildStdout,
-        mut inbox: mpsc::UnboundedReceiver<String>,
+        mut inbox: mpsc::UnboundedReceiver<Message>,
         alone: Arc<Mutex<()>>,
     ) {
         let tree = KillTree(child.id());
@@ -245,9 +246,9 @@ impl Listener {
                     }
                     _ => break,
                 },
-                text = inbox.recv() => match text {
+                message = inbox.recv() => match message {
                     Some(text) if self.ready => self.prompt(&text),
-                    Some(text) => self.waiting.push_back(text),
+                    Some(message) => self.waiting.push_back(message),
                     // The desk no longer uses this process.
                     None => break,
                 },
@@ -352,12 +353,16 @@ impl Listener {
         text
     }
 
-    fn prompt(&mut self, text: &str) {
+    fn prompt(&mut self, message: &Message) {
+        let text = &message.text;
         // Codex keeps the first description in the thread, so a job that changed goes with the message.
         let stale = self.with(|s| std::mem::take(&mut s.desk.stale_prompt)).unwrap_or(false);
         let text = if stale { introduce(&self.about(), text) } else { text.to_string() };
         self.with(|s| s.doing("Thinks"));
-        let input = json!([{"type": "text", "text": text, "text_elements": []}]);
+        let pictures = message.files.iter().filter(|file| Path::new(&file.path).exists());
+        let mut input: Vec<Value> =
+            pictures.map(|file| json!({"type": "localImage", "path": file.path})).collect();
+        input.push(json!({"type": "text", "text": text, "text_elements": []}));
         self.call(Call::Prompt, "turn/start", &json!({"threadId": self.thread, "input": input}));
     }
 
@@ -426,8 +431,8 @@ impl Listener {
                 });
                 self.office.save();
                 self.ready = true;
-                for text in std::mem::take(&mut self.waiting) {
-                    self.prompt(&text);
+                for message in std::mem::take(&mut self.waiting) {
+                    self.prompt(&message);
                 }
             }
             Call::Load if is_lost(error) => {
@@ -599,7 +604,9 @@ impl Listener {
         }
         let folder = self.desk.setup.folder.clone();
         let (step, tool) = match method {
-            "item/commandExecution/requestApproval" => (command_step(params, &folder), false),
+            "item/commandExecution/requestApproval" => {
+                (command_step(params, &folder, &added::folder(&self.office.home, &self.id)), false)
+            }
             "item/fileChange/requestApproval" => {
                 let change = params["itemId"].as_str().and_then(|id| self.steps.get(id));
                 (change_step(change, params, &folder), false)
@@ -735,7 +742,7 @@ async fn decide(office: &Shared, id: &str, step: Step) -> Answer {
 }
 
 /// The question for a command. "Always" is for exactly the same command in the same folder.
-fn command_step(params: &Value, folder: &str) -> Step {
+fn command_step(params: &Value, folder: &str, added: &Path) -> Step {
     let line = params["command"].as_str().unwrap_or("");
     let place = params["cwd"].as_str().unwrap_or("");
     let script = shell::script(line);
@@ -760,7 +767,7 @@ fn command_step(params: &Value, folder: &str) -> Step {
     Step {
         title,
         show,
-        free: plain && script.is_some_and(|script| shell::only_reads(&script, place, folder)),
+        free: plain && script.is_some_and(|script| shell::only_reads(&script, place, folder, added)),
         edits: false,
         key: plain.then(|| if same { format!("command:{text}") } else { format!("command:{place}:{text}") }),
     }
@@ -1193,6 +1200,7 @@ mod tests {
             command_step(
                 &json!({"kind": kind, "command": line, "cwd": folder, "commandActions": actions}),
                 &folder,
+                Path::new(""),
             )
         };
         if !root.is_empty() {

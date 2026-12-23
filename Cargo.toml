@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 axum = "0.8.9"
+base64 = "0.23"
 # Reads the text of web pages. See src/web.rs.
 encoding_rs = "0.8"
 html2text = { version = "0.17.4", features = ["css"] }

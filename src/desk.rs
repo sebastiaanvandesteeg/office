@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::added::Added;
 use crate::timer::Timer;
 use crate::undo::News;
 
@@ -223,6 +224,8 @@ pub enum Body {
         from: Option<String>,
         #[serde(default)]
         origin: Origin,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<Added>,
     },
     Say {
         text: String,

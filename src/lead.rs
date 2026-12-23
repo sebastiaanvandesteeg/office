@@ -38,8 +38,7 @@ const JOB: &str = "You are the general chat of The Office, a program in which th
     - Remove an agent only when the user asks for that. To give an agent another job, model or folder, use \
     change_agent.\n\
     - Talk with the user about other subjects only as far as they help with the agents.\n\
-    - The chat is narrow. Answer in a few short sentences, in the language of the user, without tables. \
-    For a longer overview, use show_page.";
+    - The chat is narrow. Answer in a few short sentences, in the language of the user, without tables.";
 
 /// What the general chat knows about its own work.
 pub fn job(name: &str) -> String {

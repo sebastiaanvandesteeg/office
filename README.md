@@ -117,7 +117,7 @@ Choose "OpenAI" at "Model". The office works with Codex, the program of OpenAI. 
 
 The conversation goes to OpenAI, and it uses the limits of your ChatGPT plan. The overview shows the limit that is nearest to its end. Move the mouse to it to see your other limits, and when each one starts again. The office asks for the limits every ten minutes while its window is open, because you can also use your plan outside the office. With an API key, there are no limits to show.
 
-The permissions are the same as for the other agents. Codex reads files with commands, so the office itself approves a simple command that only reads files in the project. `Get-Content src/cart.rs` runs at once. A command with a variable, a block or a file outside the project waits for your approval. An agent that only reads files does not get such a command.
+The permissions are the same as for the other agents. Codex reads files with commands, so the office itself approves a simple command that only reads files in the project, or files that you added to a message. `Get-Content src/cart.rs` runs at once. A command with a variable, a block or a file outside the project waits for your approval. An agent that only reads files does not get such a command.
 
 For two things, Codex does not ask the office:
 
@@ -134,7 +134,7 @@ If the office can't find Codex, write its path at "Programs" in the settings of 
 
 You can give an agent another model at any time, and the conversation stays. Choose it at "Model" in the agent settings. With your next message, the new model gets:
 
-- your earlier messages, and the notes that you gave
+- your earlier messages with the paths of their files, and the notes that you gave
 - the answers and the pages of the agent
 - the names of the steps, and the files that changed
 - the tasks that are not done yet
@@ -171,6 +171,22 @@ A project with more than 100,000 files or 1 GB of data has no undo, and the conv
 
 You can look at the last 50 tasks of a conversation, and undo them. A new conversation removes the copies.
 
+### Pictures And Files In A Message
+
+Click the plus next to the text box to add pictures and files. You can also paste a screenshot, or drop files on the window. A message can have 10 files. A file can have 20 MB, and all files of a message 40 MB together.
+
+What the agent gets depends on the file:
+
+- The model sees a picture directly. If a picture is larger than 2000 pixels or 3.5 MB, the window makes it smaller first.
+- A text of at most 20,000 characters goes into the message.
+- For a longer text and for each other file, such as a PDF, the agent gets the path. It can read these files without a question, although they are outside the project.
+
+A local model can only read text files. It sees pictures only if the model can do that, such as Qwen 4. If it can't, the window tells you before you send the message.
+
+Click a picture in the conversation to see it in its full size. The files go to the company of the model, the same as your text. When you start a new conversation or remove the agent, the office deletes its copies.
+
+The general chat can't get files.
+
 ### Files And Links
 
 Hold Ctrl and click a file in an answer, in a step or in the output of a command. Explorer opens with that file selected, and a folder opens itself. The office never starts the file, because a file can be a program.
@@ -179,11 +195,19 @@ A file name with dots under it is a file that the office found. The name can hav
 
 ### Pages
 
-An agent can answer with a page in the style of the office, with a pixel world at the top, pictures, charts, steps and tabs. Claude, the local models and the general chat can all do this, without a setting. They make a page for something that you read or look at, and use normal text for a short answer. You can also ask for one: "Read this web page and give it to me as a document."
+An agent answers with text. If you understand something better when you see it or try it, the agent can make a page and put it in its answer. It decides this itself, and you can also ask for it: "Show me two versions of this button."
 
-The page is in the conversation. The buttons above it open it in a large view, or save it as an HTML file that also works without the office. The general chat shows a button that opens the page.
+There is no template. The agent writes the HTML, the styles and the scripts, so a page can be a drawing, an animation, a form, a chart or a small game. The office only gives it the colors and fonts of your theme. All agents and the general chat can make pages.
 
-A page can have scripts, for example for a filter or a calculator. It runs in a closed frame: it can't read the office, your files or other pages, and it has no internet. So pictures from a website do not show. A link opens in your browser after you click it. If a script makes the address of a link, you see the address first.
+- **Pictures:** The agent can show a picture of the project, or one that you added to a message.
+- **HTML files:** The agent can show an HTML file of the project itself, the same as in a browser.
+- **Forms:** When you click the button of a form, your answers go to the text box. The agent gets them when you press Enter.
+
+The buttons below a page save it as an HTML file that also works without the office, or open it in a large view. The general chat shows a button that opens the page.
+
+A page runs in a closed frame. It can't read the office, your files or other pages, and it has no internet. So a picture from a website does not show. A link opens in your browser after you click it. If a script makes the address of a link, you see the address first.
+
+A picture or an HTML file must be in the project folder. An agent with "Approve everything" can also show one from another folder. The page has a copy, so it stays the same when the file changes.
 
 The agents read their instructions for pages in [src/page.md](src/page.md). Change that file and build again if you want other pages.
 
@@ -316,6 +340,7 @@ All data is in `C:\Users\<you>\.office`:
 | `search.ps1`  | your search hook                                 |
 | `desks`       | the current conversations                        |
 | `pages`       | the pages that agents made                       |
+| `files`       | the files that you added to a message            |
 | `general`     | an empty folder in which the general chat runs   |
 | `archive`     | old conversations, and those of removed agents   |
 | `undo`        | the copies of your projects for the undo         |
@@ -361,12 +386,14 @@ The folders in `vendor` let the GNU version of Rust build this without Visual St
 | [src/web.rs](src/web.rs)         | the pages and searches of a local agent                 |
 | [src/git.rs](src/git.rs)         | the branches, changes and commits of a project          |
 | [src/undo.rs](src/undo.rs)       | the copies of a project, and the undo of a task         |
+| [src/added.rs](src/added.rs)     | the files that you added to a message                   |
 | [src/hosts.rs](src/hosts.rs)     | the pipelines of GitLab, Azure DevOps and GitHub        |
 | [src/accounts.rs](src/accounts.rs) | your logins on those servers                          |
 | [src/files.rs](src/files.rs)     | the folder window, and files in Explorer                |
 | [src/retell.rs](src/retell.rs)   | the earlier conversation, for another model             |
 | [src/pages.rs](src/pages.rs)     | the pages that agents make, and the rules of their frame |
 | [src/page.md](src/page.md)       | what the agents read about pages                        |
+| [src/embed.rs](src/embed.rs)     | the pictures and other files of the project in a page   |
 | [src/lead.rs](src/lead.rs)       | the general chat: its instructions and its tools        |
 | [src/timer.rs](src/timer.rs)     | the timers                                              |
 | [src/notify.rs](src/notify.rs)   | the notifications: when they come and what they say     |
@@ -378,11 +405,12 @@ The folders in `vendor` let the GNU version of Rust build this without Visual St
 | [web/settings.js](web/settings.js) | the settings of an agent and of the office            |
 | [web/git.js](web/git.js)         | the channel "git", and the accounts                     |
 | [web/look.js](web/look.js)       | the lines that a task changed                           |
+| [web/added.js](web/added.js)     | the files that you add to a message                     |
 | [web/places.js](web/places.js)   | the files that you open with Ctrl and a click           |
 | [web/base.js](web/base.js)       | what the other files of the interface share             |
-| [web/page.js](web/page.js)       | the pictures, charts and tabs of the pages              |
-| [web/page.css](web/page.css)     | the style of the pages                                  |
+| [web/page.js](web/page.js)       | the pictures, links and forms of the pages              |
+| [web/page.css](web/page.css)     | the colors and fonts of the pages                       |
 | [web/worlds.js](web/worlds.js)   | the pixel worlds, and the words that choose one         |
 | [web/people.js](web/people.js)   | the pixel agents and their icons                        |
-| [web/pictures.js](web/pictures.js) | the small pixel pictures in the settings and the pages |
+| [web/pictures.js](web/pictures.js) | the small pixel pictures in the settings             |
 | [web/logos.js](web/logos.js)     | the logos of the models, and the names that choose one  |

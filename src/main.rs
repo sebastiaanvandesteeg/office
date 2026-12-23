@@ -2,11 +2,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod accounts;
+mod added;
 mod api;
 mod claude;
 mod codex;
 mod copilot;
 mod desk;
+mod embed;
 mod files;
 mod git;
 mod hosts;
@@ -125,6 +127,7 @@ async fn run() -> Result<(), String> {
     tokio::spawn(timer::keep_time(office.clone(), if options.background { CALM } else { Duration::ZERO }));
     tokio::spawn(git::keep_looking(office.clone()));
     tokio::spawn(codex::keep_limits(office.clone()));
+    added::tidy(&office);
     tokio::spawn(undo::tidy(office.clone()));
     if options.window {
         if !options.background {

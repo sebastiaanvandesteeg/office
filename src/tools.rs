@@ -129,14 +129,16 @@ pub fn note_description(colleagues: &[String]) -> String {
 }
 
 /// Runs a tool. The caller asked for permission already.
-pub async fn run(tool: &str, input: &Value, folder: &str) -> Result<String, String> {
+/// Does a step in the project. "added" has the files that you added to a message, and the model can only read
+/// them.
+pub async fn run(tool: &str, input: &Value, folder: &str, added: PathBuf) -> Result<String, String> {
     if tool == "run_command" {
         return command(text(input, "command")?, folder).await;
     }
     let (tool, input, folder) = (tool.to_string(), input.clone(), PathBuf::from(folder));
     tokio::task::spawn_blocking(move || match tool.as_str() {
         "list_files" => list_files(&folder, &input),
-        "read_file" => read_file(&folder, &input),
+        "read_file" => read_file(&folder, &added, &input),
         "search_files" => search_files(&folder, &input),
         "write_file" => write_file(&folder, &input),
         "edit_file" => edit_file(&folder, &input),
@@ -246,9 +248,10 @@ fn list_files(folder: &Path, input: &Value) -> Result<String, String> {
     Ok(if lines.is_empty() { "The folder is empty.".into() } else { lines.join("\n") })
 }
 
-fn read_file(folder: &Path, input: &Value) -> Result<String, String> {
+fn read_file(folder: &Path, added: &Path, input: &Value) -> Result<String, String> {
     let name = text(input, "path")?;
-    let bytes = std::fs::read(inside(folder, name)?).map_err(|e| format!("Can't read {name}: {e}"))?;
+    let path = inside(folder, name).or_else(|problem| inside(added, name).map_err(|_| problem))?;
+    let bytes = std::fs::read(path).map_err(|e| format!("Can't read {name}: {e}"))?;
     if bytes.iter().take(8000).any(|b| *b == 0) {
         return Err(format!("{name} is not a text file."));
     }
@@ -473,7 +476,7 @@ mod tests {
             Self(path)
         }
         async fn run(&self, tool: &str, input: Value) -> Result<String, String> {
-            run(tool, &input, &self.0.display().to_string()).await
+            run(tool, &input, &self.0.display().to_string(), self.0.with_file_name("added")).await
         }
     }
     impl Drop for Project {
@@ -501,6 +504,22 @@ mod tests {
         // A sibling folder with the same start of its name is outside too.
         std::fs::create_dir(project.0.with_file_name("project-2")).unwrap();
         assert!(project.run("list_files", json!({"path": "../project-2"})).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_model_can_only_read_the_files_that_you_added() {
+        let project = Project::new();
+        let added = project.0.with_file_name("added");
+        std::fs::create_dir(&added).unwrap();
+        let path = added.join("list.txt").display().to_string();
+        std::fs::write(&path, "eggs").unwrap();
+        assert_eq!(project.run("read_file", json!({"path": path})).await.unwrap(), "eggs\n");
+        let secret = json!({"path": added.join("../secret.txt")});
+        assert!(project.run("read_file", secret).await.is_err());
+        assert!(project.run("write_file", json!({"path": path, "content": "x"})).await.is_err());
+        let edit = json!({"path": path, "old_text": "eggs", "new_text": "x"});
+        assert!(project.run("edit_file", edit).await.is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "eggs");
     }
 
     #[cfg(windows)]

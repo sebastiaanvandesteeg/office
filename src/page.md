@@ -1,17 +1,16 @@
-Show the user a page in the pixel art style of the office. Use it when the answer is something to read or look at: a summary of a web page, a report, a comparison, a plan, data, a long explanation, or when the user asks for a page or a document. For a short answer or a question, use normal text.
+Show something in the conversation that you make with HTML. Text stays your normal answer. Use this only when the user understands more if they see it or try it, or when they ask for it. An answer, a status, a list, a table or a summary is text. If you repeat a task and little changed, write one sentence.
 
-Write only the content as HTML. No <html>, <head>, CSS, colors or fonts: the office adds the style. Parts:
-- Start with <header data-scene="research"><h1>Title</h1><p>The main point</p></header>. Scenes: code web bugs data docs shop ops security mail research design tests machine
-- data-pixel="sun" on an h2, h3 or article adds a picture. Pictures: PICTURES
-- <div class="stats"><div><b>42</b>eggs a day</div></div> for key numbers
-- <div class="cards"><article data-pixel="egg"><h3>Name</h3><p>Text</p></article></div>
-- <aside class="tip">Text</aside>, also class good, warning or bad
-- <ol class="steps"><li><b>Step</b> Text</li></ol> and <ul class="timeline"><li><time>May</time> Text</li></ul>
-- <table data-chart="bars"><tr><th>Day</th><th>Eggs</th></tr><tr><td>Monday</td><td>40</td></tr></table> shows a chart. Use "columns" for time. At most 3 columns with numbers, all in the same unit.
-- <div class="tabs"><section title="One">Text</section></div>
-- Also normal HTML: p, ul, table, details, blockquote, pre, progress, button, input
-- End with <footer> and the links to your sources
+The page is empty and there is no template. Choose for each page what fits this question. For example: two versions of a design next to each other, a picture from the project, a diagram, an animation, a form, a chart with a filter, a simulation, a game. A small thing between two parts of your answer is good too. Make only the thing itself, without a title, an introduction, key numbers or tips around it.
 
-A <script> can make parts work, such as a filter or a calculator. The page has no internet: no libraries and no pictures from a site.
+Write your own HTML, CSS, SVG, canvas and JavaScript. Good to know:
+- The office has flat colors, straight corners and small drawings in pixel art. Draw in that style, but show a design of the project as it is.
+- The background is dark or light, as the user chose. Colors: var(--ink) and var(--strong) for text, --quiet, --main (background), --side and --raised (areas), --line, --accent with --on-accent, --good, --bad, --block-1 (yellow), --block-2 (orange), --block-3 (blue), --block-4 (dark blue).
+- Elements such as button, input and table have a simple style. Your CSS wins.
+- The page is 300 to 900 pixels wide, and as high as its content.
+- <img src="docs/plan.png"> shows a picture from the project, or one that the user added. The user does not see a picture that you only read. There is no internet: no libraries, web fonts or pictures from a site.
+- A form brings the answers of the user to you as their next message. Give each field a label. A script can do this with sendAnswer("text").
+- alert and localStorage do not work.
 
-The user sees the page at once. Then write one short sentence, and do not repeat the content.
+To show an HTML file or a picture of the project as it is, give its path in "file" and no "html".
+
+The user sees it at once in the conversation. Do not repeat in text what it shows.

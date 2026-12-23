@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use crate::desk::{Answer, Body, Changed, Delivery, Desk, Engine, Item, Task, Undo, cut};
-use crate::{ollama, pages};
+use crate::{added, ollama, pages};
 
 /// The longest text for the engines with a large window, in characters.
 const ROOM: usize = 60_000;
@@ -90,7 +90,9 @@ fn part(home: &Path, body: &Body, longest: usize) -> Option<Part> {
         Body::User { text, delivery: Delivery::Sent, from: Some(from), .. } if from != "You" => {
             words(format!("User gives a note from {from}:\n{text}"))
         }
-        Body::User { text, delivery: Delivery::Sent, .. } => words(format!("User:\n{text}")),
+        Body::User { text, delivery: Delivery::Sent, files, .. } => {
+            words(format!("User:\n{text}{}", added::earlier(files)))
+        }
         Body::Say { text } => words(format!("Agent:\n{text}")),
         Body::Page { title, page } => {
             words(format!("Agent shows a page, \"{title}\":\n{}", cut(&pages::words(home, page), PAGE)))
@@ -151,7 +153,7 @@ mod tests {
 
     fn user(text: &str) -> Body {
         let (delivery, origin) = (Delivery::Sent, Origin::Direct);
-        Body::User { text: text.into(), delivery, from: None, origin }
+        Body::User { text: text.into(), delivery, from: None, origin, files: Vec::new() }
     }
 
     fn say(text: &str) -> Body {
